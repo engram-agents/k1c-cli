@@ -21,7 +21,8 @@ from that.
    nozzle. Never report a part as made until a person has seen it.
 4. **"Sent" is not "done".** Say that a command worked only when `k1c` says the
    printer confirmed it. If it says "sent, not confirmed", ask a person to look
-   at the printer. Do not send it again before you know its state.
+   at the printer. Do not send a start, pause or resume again before you know
+   its state. **A stop is the exception: send it again if you are not sure.**
 
 ## The order of work
 
@@ -30,7 +31,7 @@ from that.
 | 1 | Ask which filament is loaded and which plate is on | Answers |
 | 2 | Slice for this printer, this filament, this plate | |
 | 3 | `k1c check FILE.gcode`: read temperatures, time, grams, layers | |
-| 4 | `k1c status`: idle, no error | Plate empty and clean, glue if the plate asks for it |
+| 4 | `k1c status`: idle, finished or stopped, and no error | Plate empty and clean, glue if the plate asks for it |
 | 5 | `k1c upload FILE.gcode` (never starts anything) | |
 | 6 | Tell them: what, how long, which temperatures. Ask for the yes | Says yes |
 | 7 | They press start on the screen, or `k1c start NAME --yes-from WHO` | Watches the first layers |
@@ -61,11 +62,12 @@ harness offers for background watching, and act on these:
 
 | Line | Do |
 |---|---|
-| `NO CONTACT` | You are blind. Tell the person now; the print may well be running |
-| `TOO HOT` | Tell the person now |
+| `NO CONTACT` | You are blind. Tell the person now; the print may well be running. A "last seen" reading is old, not current |
+| `TOO HOT` | Tell the person now, and say which part. No such line is not proof of a safe temperature: it only compares the printer's own numbers with limits |
 | an error code other than 0 | Tell the person the code; look it up in the maker's documentation, do not guess |
 | `JOB ENDED` | Ask whether the part is good. This is not proof of a part |
 | `WATCH TIME OVER` | Start the watch again; the job may still be running |
+| `no job is running` | Stop watching. Run `k1c status`, then ask a person how the print ended |
 
 `k1c snapshot OUT.jpg` takes one camera picture. Look at it before you say
 anything about it. If you cannot make out the plate, say so: a dark or blurry
@@ -73,10 +75,15 @@ picture is not a sign that all is well.
 
 ## Stopping
 
-- Ordinary stop or pause: a person's yes, as for a start.
+- Ordinary stop or pause: a person's yes. Resume needs one too, from somebody who
+  can go to the printer: it sets a hot machine moving again.
+- **A stop only ends a job. It cannot cool a printer that is hot with no job
+  running**, and `k1c` has no command that can. Then a person has to go to it.
+- After a stop, `k1c` says "stop confirmed" only if it had seen a job first. Else it
+  says that no job is running now: that does not tell you what the stop did.
 - `k1c stop --emergency "REASON"` is for real danger that you can name from a
-  reading (far too hot, an error while heating) when nobody answers. Then tell a
-  person at once. **A stop command is not a fire alarm and not an off switch.**
+  reading during a job (far too hot, an error while heating) when nobody
+  answers. Then tell a person at once. **A stop command is not a fire alarm and not an off switch.**
   If there is smoke, a smell or anything burning, people come first: they leave
   and call for help. They cut the power only if that is safe.
 - A paused print is still hot.
