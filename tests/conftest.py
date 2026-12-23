@@ -197,9 +197,13 @@ def printer(monkeypatch, tmp_path):
     monkeypatch.setattr(module, "CONFIRM_SECONDS", {k: 0.6 for k in module.CONFIRM_SECONDS})
     monkeypatch.setenv("K1C_HOST", "127.0.0.1")
     yield fake
-    ws.shutdown()
-    upload.server.shutdown()
-    upload.server.server_close()
+
+    def close():
+        ws.shutdown()
+        upload.server.shutdown()
+        upload.server.server_close()
+
+    threading.Thread(target=close, daemon=True).start()  # nothing waits for it, and waiting cost 0.1 s a test
 
 
 @pytest.fixture

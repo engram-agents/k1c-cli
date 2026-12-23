@@ -277,8 +277,7 @@ def test_watch_speaks_again_when_contact_returns(printer, run, short_waits):
     ({"bedTemp0": 111, "targetBedTemp0": 0}, "plate"), ({"nozzleTemp": 340, "bedTemp0": 140}, "nozzle and plate")])
 def test_watch_says_too_hot_and_names_the_part(printer, run, reading, part):
     printer.d.update(state=1, **reading)
-    out = run("watch", "--minutes", "0.005")[1]
-    assert f"TOO HOT ({part})" in out
+    assert f"TOO HOT ({part})" in milestones(run("watch", "--minutes", "0.005")[1])
 
 
 @pytest.mark.parametrize("reading", [{"nozzleTemp": 310, "targetNozzleTemp": 300}, {"bedTemp0": 110},
@@ -288,16 +287,27 @@ def test_watch_does_not_cry_too_hot(printer, run, reading):
     assert "TOO HOT" not in run("watch", "--minutes", "0.005")[1]
 
 
+def milestones(out):
+    """The lines watch prints as things happen, without its closing line."""
+    return "\n".join(x for x in out.splitlines() if " | runout sensor " in x)
+
+
+def test_watch_reports_it_getting_too_hot_during_a_job(printer, run):
+    printer.d["state"] = 1
+    printer.script = [{}, {}, {"bedTemp0": 140}]
+    assert "TOO HOT (plate)" in milestones(run("watch", "--minutes", "0.005")[1])
+
+
 def test_watch_reports_a_new_error_code(printer, run):
     printer.d["state"] = 1
     printer.script = [{}, {}, {"err": {"errcode": 2564}}]
-    assert "error code 2564" in run("watch", "--minutes", "0.005")[1]
+    assert "error code 2564" in milestones(run("watch", "--minutes", "0.005")[1])
 
 
 def test_watch_reports_a_change_of_the_runout_sensor(printer, run):
     printer.d["state"] = 1
     printer.script = [{}, {}, {"materialDetector1": 0}]
-    assert "runout sensor 0" in run("watch", "--minutes", "0.005")[1]
+    assert "runout sensor 0" in milestones(run("watch", "--minutes", "0.005")[1])
 
 
 def test_watch_runs_90_minutes_unless_told():

@@ -338,6 +338,38 @@ def test_a_state_that_arrived_before_contact_broke_counts(printer, run):
     assert code == 1 and "nothing to stop" in err and printer.sets == []
 
 
+@pytest.mark.parametrize("state,expected", [(1, 0), (0, 1)])
+def test_a_heartbeat_that_cannot_be_answered_does_not_lose_the_state(printer, run, monkeypatch, state, expected):
+    """The connection is closing: the reply to the heartbeat fails, but the state is already on its way."""
+    printer.d["state"] = state
+    real, first = module.websockets.connect, []
+
+    class Closing:
+        def __init__(self, *a, **k):
+            self.inner = real(*a, **k)
+
+        async def __aenter__(self):
+            socket = await self.inner.__aenter__()
+            if not first:
+                first.append(1)
+                send = socket.send
+
+                async def refuse_ok(message):
+                    if message == "ok":
+                        raise OSError("closing")
+                    await send(message)
+
+                socket.send = refuse_ok
+            return socket
+
+        async def __aexit__(self, *a):
+            return await self.inner.__aexit__(*a)
+
+    monkeypatch.setattr(module.websockets, "connect", Closing)
+    code, _, err = run("stop", "--yes-from", "Alex")
+    assert code == expected and "unreadable" not in err and len(printer.sets) == 1 - expected
+
+
 @pytest.mark.parametrize("error", [OSError("off"), RuntimeError("anything")])
 def test_stop_goes_out_when_the_read_fails_in_any_way(printer, run, monkeypatch, error):
     printer.d["state"] = 1

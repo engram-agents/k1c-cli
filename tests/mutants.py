@@ -110,6 +110,9 @@ MUTANTS = {
     "start_print_case_matters": ("gcode", 'command[0].upper() == "START_PRINT"', 'command[0] == "START_PRINT"'),
     "options_guessed_from_a_prefix": ("cli", 'kwargs.setdefault("allow_abbrev", False)', "pass"),
     "ctrl_c_on_the_result_escapes": ("cli", "    with contextlib.suppress(KeyboardInterrupt):\n        say(text)\n", "    say(text)\n"),
+    "watch_ignores_it_getting_hot": ("printer", "at_heat, too_hot(d), ", "at_heat, "),
+    "failed_heartbeat_reply_loses_the_state": ("printer", "                except CONTACT:\n                    pass",
+                                               "                except ZeroDivisionError:\n                    pass"),
 }
 
 

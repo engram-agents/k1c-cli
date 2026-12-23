@@ -121,7 +121,10 @@ async def _talk(host, send, until, seconds, sent, d):
             if isinstance(raw, bytes):
                 raw = raw.decode("utf-8", "replace")
             if "heart_beat" in raw:
-                await w.send("ok")
+                try:
+                    await w.send("ok")
+                except CONTACT:
+                    pass  # closing: read what has already arrived; a dead connection shows at the next read
             try:
                 reply = json.loads(raw)
             except (ValueError, RecursionError):
