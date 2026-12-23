@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "k1c-cli"
+version = "0.1.0"
+description = "Small command-line tool for a Creality K1C 3D printer. Not affiliated with Creality."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+dependencies = ["websockets>=15"]
+
+[project.optional-dependencies]
+camera = ["av", "pillow"]
+test = ["pytest"]
+
+[project.scripts]
+k1c = "k1c_cli.cli:main"
+
+[tool.setuptools]
+packages = ["k1c_cli"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
