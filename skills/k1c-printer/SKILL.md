@@ -67,7 +67,7 @@ harness offers for background watching, and act on these:
 | `TOO HOT` | Tell the person now, and say which part. No such line is not proof of a safe temperature: it only compares the printer's own numbers with limits |
 | an error code other than 0 | Tell the person the code; look it up in the maker's documentation, do not guess |
 | `pausing` or `paused`, and you did not send it | Ask the person first: they may have paused it on the screen. Do not guess a cause, and do not resume it yourself |
-| `materialDetector1` | A raw field whose meaning is not known. It has read 0 while filament was feeding well. Conclude nothing from it |
+| `NO FILAMENT` | The printer's sensor sees no filament. Tell the person at once. The print pauses, and the error code can stay 0. They load filament before anyone resumes. No such line does not prove that plastic comes out: only eyes do |
 | `JOB ENDED` | Ask whether the part is good. This is not proof of a part |
 | `WATCH TIME OVER` | Read the rest of the line. "may still be running": start the watch again. "no contact" or "never reached": you are blind, tell the person now. "no job is running": see the next row |
 | `no job is running` | Stop watching. Run `k1c status`, then ask a person how the print ended |
@@ -80,8 +80,8 @@ picture is not a sign that all is well.
 
 - Ordinary stop or pause: a person's yes. Resume needs one too, from somebody who
   can go to the printer: it sets a hot machine moving again. `k1c` refuses to resume
-  while the printer reports an error or does not say, or while the nozzle or plate
-  temperature cannot be read. Then a person looks at the printer first, and presses
+  while the printer reports an error, sees no filament, or does not say, or while the
+  nozzle or plate temperature cannot be read. Then a person looks at the printer first, and presses
   resume on its screen if all is well.
 - **A stop only ends a job. It cannot cool a printer that is hot with no job
   running**, and `k1c` has no command that can. Then a person has to go to it.
