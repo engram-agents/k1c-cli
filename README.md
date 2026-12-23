@@ -73,7 +73,8 @@ A host is a name, an IPv4 address or an IPv6 address, with no port.
 ## The action log
 
 `start`, `pause`, `resume` and `stop` write one line to a log before they send anything.
-An emergency stop without a reason is logged as "no reason given".
+An emergency stop without a reason is logged as "no reason given", and a stop with a blank
+name as "no name given".
 It records the time, your user name, the action, who said yes, and the file.
 
 The log is `$K1C_LOG`. If that is not set, it is `$XDG_STATE_HOME/k1c/actions.jsonl`,
@@ -113,12 +114,15 @@ What makes it stop goes out.
 
 - `stop --yes-from WHO` reads the state first, and waits for nothing else. It is refused
   only when the printer is idle, finished or stopped (states 0, 2 and 4). If the state
-  cannot be read, for any reason, the stop is sent with a warning.
+  cannot be read, for any reason, the stop is sent with a warning. A blank name also gives
+  a warning, and the stop is still sent. `start`, `pause` and `resume` refuse a blank name.
 - `stop --emergency "REASON"` reads nothing first. It is sent at once, also to a printer
   that is not printing. A missing reason gives a warning, and the stop is still sent.
 - If the connection for the stop fails before anything is sent, it is tried once more.
 - `stop` waits up to 90 seconds to read back "idle" or "stopped". If the printer says the
   job had already finished, the tool says the stop was sent, not "confirmed".
+- "stop confirmed" is said only when the state was read before the stop. After an emergency
+  stop, or when that read gave no state, the tool says the stop was sent and no job is running now.
 - `stop` only ends a job. It cannot cool a printer that is not printing.
 - `start`, `pause` and `resume` refuse an unknown or missing state.
 

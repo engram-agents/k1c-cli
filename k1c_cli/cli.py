@@ -96,7 +96,10 @@ def run(o):
     host = config.host(o.host)
     who = getattr(o, "yes_from", None)
     if who is not None and not who.strip():
-        raise Refused("the name after --yes-from must not be empty")
+        if o.cmd != "stop":
+            raise Refused("the name after --yes-from must not be empty")
+        warn("k1c: WARNING: no name was given after --yes-from; sending the stop anyway")
+        o.yes_from = "no name given"
     if o.cmd == "status":
         d = printer.read(host)
         say(json.dumps(d, indent=1) if o.json else printer.line(d))

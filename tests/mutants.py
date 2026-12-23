@@ -113,6 +113,11 @@ MUTANTS = {
     "watch_ignores_it_getting_hot": ("printer", "at_heat, too_hot(d), ", "at_heat, "),
     "failed_heartbeat_reply_loses_the_state": ("printer", "                except CONTACT:\n                    pass",
                                                "                except ZeroDivisionError:\n                    pass"),
+    "blank_name_holds_back_a_stop": ("cli", 'if o.cmd != "stop":\n            raise Refused', 'if True:\n            raise Refused'),
+    "stop_confirmed_without_a_job_seen": ("printer", "if not job_seen:", "if False:"),
+    "no_job_only_from_the_first_reading": (
+        "printer", "if idle_since is None and not begun and s in NO_JOB:\n                idle_since = time.monotonic()",
+        'if idle_since is None:\n                idle_since = time.monotonic() if s in NO_JOB else float("inf")'),
 }
 
 

@@ -262,9 +262,10 @@ def stop(host, who, warn, emergency=False):
     held back only when that state says there is nothing to stop.
     """
     done, params = CONTROLS["stop"]
-    d = {}
+    d, job_seen = {}, False
     if not emergency:
         d = state_before_stop(host)
+        job_seen = state(d) is not None
         if state(d) in NOTHING_TO_STOP:
             raise Refused(f"nothing to stop: the printer is {state_name(d)}")
         if state(d) is None:
@@ -276,6 +277,9 @@ def stop(host, who, warn, emergency=False):
     d = _command(host, "stop", params, lambda d: state(d) in done or state(d) == FINISHED)
     if state(d) == FINISHED:
         return "the stop was sent; the printer says the job had already finished. " + line(d)
+    if not job_seen:
+        return ("the stop was sent; the printer says no job is running now. "
+                "A stop does not cool a printer without a job. " + line(d))
     return "stop confirmed. " + line(d)
 
 
@@ -350,7 +354,7 @@ def watch(host, minutes, say):
     d, seen_at = None, None      # the last good reading, and the clock time of it
     last, quarter, begun = None, -1, False
     fails, told_lost = 0, None
-    idle_since = None            # set when the first good reading shows no job
+    idle_since = None            # the first good reading that shows no job, while none has begun
 
     def tell(text):
         say(f"{time.strftime('%H:%M:%S')} {text}")
@@ -369,11 +373,8 @@ def watch(host, minutes, say):
                 tell(f"NO CONTACT with the printer ({e}): I cannot see it now{before}")
                 told_lost, last = time.monotonic(), None  # print the next good reading, changed or not
         else:
-            first = d is None
             d, seen_at, fails, told_lost = reading, time.strftime("%H:%M:%S"), 0, None
             s = state(d)
-            if first and s in NO_JOB:
-                idle_since = time.monotonic()
             target = num(d, "targetNozzleTemp")
             at_heat = target > 170 and num(d, "nozzleTemp") >= target - 5
             key = (s, error_text(d), d.get("materialDetector1"), at_heat, too_hot(d), num(d, "layer") > 0)
@@ -382,10 +383,12 @@ def watch(host, minutes, say):
                 tell(shown(d) + f" | runout sensor {d.get('materialDetector1')}")
                 last, quarter = key, q
             begun = begun or s in ACTIVE
+            if idle_since is None and not begun and s in NO_JOB:
+                idle_since = time.monotonic()
             if begun and s in ENDED + (0,):
                 tell(f"JOB ENDED as {STATES.get(s)}. Ask a person whether the part is good.")
                 return 0
-            if not begun and s in NO_JOB and idle_since is not None and time.monotonic() - idle_since >= START_GRACE:
+            if not begun and s in NO_JOB and time.monotonic() - idle_since >= START_GRACE:
                 tell(f"no job is running: {shown(d)}")
                 return 0
         time.sleep(min(WATCH_INTERVAL, max(0.0, end - time.monotonic())))

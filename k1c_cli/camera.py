@@ -1,4 +1,8 @@
-"""One still picture from the printer's camera, through a go2rtc child that only listens on this computer."""
+"""One still picture from the printer's camera, through a go2rtc child.
+
+The child's control address is on this computer only (127.0.0.1). The socket that carries the video
+is on this computer's address in the network.
+"""
 import contextlib
 import http.client
 import io

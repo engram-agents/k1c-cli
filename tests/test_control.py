@@ -41,7 +41,7 @@ def test_usage_errors_exit_2_and_send_nothing(printer, run, args):
 
 
 @pytest.mark.parametrize("args", [("start", "part.gcode", "--yes-from", " "), ("pause", "--yes-from", ""),
-                                  ("resume", "--yes-from", " "), ("stop", "--yes-from", "")])
+                                  ("resume", "--yes-from", " ")])
 def test_a_blank_name_or_reason_is_refused(printer, run, args):
     printer.d["state"] = {"pause": 1, "resume": 5, "stop": 1}.get(args[0], 0)
     code, _, err = run(*args)
@@ -87,6 +87,8 @@ def test_control_refused_in_the_wrong_state(printer, run, cmd, state):
 # --- a stop is not refused because the state is unfamiliar ---
 
 WHO = [("--yes-from", "Alex"), ("--emergency", "nozzle far too hot")]
+SENT = ("the stop was sent; the printer says no job is running now. "
+        "A stop does not cool a printer without a job. ")
 
 
 @pytest.mark.parametrize("who", WHO)
@@ -94,7 +96,9 @@ WHO = [("--yes-from", "Alex"), ("--emergency", "nozzle far too hot")]
 def test_stop_is_sent_in_every_other_state(printer, run, state, who):
     printer.d["state"] = state
     code, out, _ = run("stop", *who)
-    assert code == 0 and "stop confirmed" in out and printer.sets == [{"stop": 1}]
+    # 2.5 is not a whole number, so it counts as unreadable: no job was seen
+    said = SENT if who[0] == "--emergency" or state == 2.5 else "stop confirmed"
+    assert code == 0 and said in out and printer.sets == [{"stop": 1}]
 
 
 @pytest.mark.parametrize("state", ["missing", "busy", None, False, "nan", [1]])
@@ -105,7 +109,7 @@ def test_stop_is_sent_with_a_warning_when_the_state_is_unreadable(printer, run, 
     else:
         printer.d["state"] = state
     code, out, err = run("stop", "--yes-from", "Alex")
-    assert code == 0 and "stop confirmed" in out and printer.sets == [{"stop": 1}]
+    assert code == 0 and SENT in out and "confirmed" not in out and printer.sets == [{"stop": 1}]
     assert "WARNING" in err and "state was unreadable" in err
 
 
@@ -280,7 +284,8 @@ def test_stop_is_sent_even_when_the_log_cannot_be_written(printer, run, monkeypa
     printer.d["state"] = 1
     monkeypatch.setenv("K1C_LOG", str(tmp_path))
     code, out, err = run("stop", *who)
-    assert code == 0 and "stop confirmed" in out and printer.sets == [{"stop": 1}]
+    said = SENT if who[0] == "--emergency" else "stop confirmed"
+    assert code == 0 and said in out and printer.sets == [{"stop": 1}]
     assert "WARNING" in err and "log" in err
 
 
@@ -328,8 +333,9 @@ def test_help_says_the_name_is_a_declaration_only(run):
 def test_stop_goes_out_when_the_read_is_cut_off(printer, run, cut):
     printer.d["state"], printer.cut_reads = 1, list(cut)
     code, out, err = run("stop", "--yes-from", "Alex")
-    assert code == 0 and "stop confirmed" in out and printer.sets == [{"stop": 1}]
-    assert ("state was unreadable" in err) == (cut != [{"state": 1}])
+    seen = cut == [{"state": 1}]
+    assert code == 0 and ("stop confirmed" if seen else SENT) in out and printer.sets == [{"stop": 1}]
+    assert ("state was unreadable" in err) != seen
 
 
 def test_a_state_that_arrived_before_contact_broke_counts(printer, run):
@@ -407,7 +413,7 @@ def test_emergency_stop_does_not_read_first(printer, run):
     before = []
     printer.on_set = lambda: before.append(list(printer.gets))
     code, out, err = run("stop", "--emergency", "nozzle far too hot")
-    assert code == 0 and "stop confirmed" in out and before == [[]] and "WARNING" not in err
+    assert code == 0 and SENT in out and before == [[]] and "WARNING" not in err
 
 
 @pytest.mark.parametrize("state", [0, 4])
@@ -423,6 +429,36 @@ def test_a_blank_emergency_reason_warns_and_still_stops(printer, run, reason):
     code, _, err = run("stop", "--emergency", reason)
     assert code == 0 and printer.sets == [{"stop": 1}] and "WARNING" in err and "no reason" in err
     assert rows(printer.log)[0]["yes_from"] == "EMERGENCY: no reason given"
+
+
+@pytest.mark.parametrize("name", ["", "   "])
+def test_a_stop_with_a_blank_name_warns_and_is_sent(printer, run, name):
+    printer.d["state"] = 1
+    code, out, err = run("stop", "--yes-from", name)
+    assert code == 0 and "stop confirmed" in out and printer.sets == [{"stop": 1}]
+    assert "WARNING" in err and "no name" in err
+    assert rows(printer.log)[0]["yes_from"] == "no name given"
+
+
+def test_a_stop_with_a_blank_name_still_reads_first(printer, run):
+    code, _, err = run("stop", "--yes-from", "")
+    assert code == 1 and "nothing to stop" in err and printer.sets == [] and not printer.log.exists()
+
+
+@pytest.mark.parametrize("after", [0, 4])
+@pytest.mark.parametrize("before,who", [(0, WHO[1]), (1, WHO[1]), ("busy", WHO[0])])
+def test_without_a_job_seen_first_a_stop_is_not_called_confirmed(printer, run, before, who, after):
+    printer.d["state"], printer.deaf = before, True
+    printer.on_set = lambda: printer.d.update(state=after)
+    code, out, _ = run("stop", *who)
+    assert code == 0 and out.startswith(SENT) and "confirmed" not in out and "nozzle" in out
+
+
+@pytest.mark.parametrize("before", [1, 3, 5, 42])
+def test_a_job_seen_first_and_then_gone_is_confirmed(printer, run, before):
+    printer.d["state"] = before
+    code, out, _ = run("stop", "--yes-from", "Alex")
+    assert code == 0 and out.startswith("stop confirmed. ")
 
 
 @pytest.mark.parametrize("who", WHO)
@@ -451,7 +487,8 @@ def test_the_send_of_a_stop_is_tried_once_more(printer, run, monkeypatch, who, f
     printer.d["state"] = 1
     fail_connections(monkeypatch, lambda n: n == failing)
     code, out, _ = run("stop", *who)
-    assert code == 0 and "stop confirmed" in out and printer.sets == [{"stop": 1}]
+    said = SENT if who[0] == "--emergency" else "stop confirmed"
+    assert code == 0 and said in out and printer.sets == [{"stop": 1}]
 
 
 @pytest.mark.parametrize("who,connections", [(WHO[0], 3), (WHO[1], 2)])
@@ -527,7 +564,7 @@ def test_start_is_not_confirmed_for_another_file(printer, run):
 @pytest.mark.parametrize("args,state,text,expected", [
     (("start", "part.gcode", "--yes-from", "Alex"), 0, "started", 0),
     (("pause", "--yes-from", "Alex"), 1, "pause confirmed", 0),
-    (("stop", "--emergency", "nozzle far too hot"), 1, "stop confirmed", 0),
+    (("stop", "--emergency", "nozzle far too hot"), 1, "the stop was sent", 0),
     (("upload", "GCODE"), 0, "uploaded", 0),
     (("pause", "--yes-from", "Alex"), 1, "WAS SENT", 3)])
 def test_ctrl_c_while_the_result_prints(printer, run, gcode, monkeypatch, args, state, text, expected):

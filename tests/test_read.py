@@ -230,6 +230,14 @@ def test_watch_waits_for_a_start_that_is_slow_to_show(printer, run, short_waits)
     assert code == 0 and "JOB ENDED as stopped" in out and "no job is running" not in out
 
 
+@pytest.mark.parametrize("first", [42, "busy"])
+def test_watch_says_no_job_also_after_an_unclear_first_reading(printer, run, short_waits, first):
+    printer.d["state"] = first
+    printer.script = [{}, {"state": 0}]
+    code, out, _ = run("watch", "--minutes", "0.02")
+    assert code == 0 and "no job is running: idle" in out
+
+
 def test_the_wait_for_a_start_is_a_minute():
     assert module.START_GRACE == 60 and module.NO_CONTACT_REPEAT == 300
 
