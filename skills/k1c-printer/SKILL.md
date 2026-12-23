@@ -23,6 +23,9 @@ from that.
    printer confirmed it. If it says "sent, not confirmed", ask a person to look
    at the printer. Do not send a start, pause or resume again before you know
    its state. **A stop is the exception: send it again if you are not sure.**
+   Reading the answer back can take over two minutes, so let `start`, `pause`,
+   `resume` and `stop` run for at least 3 minutes before your harness ends them. If
+   one was cut off without an answer, treat it as sent and not confirmed.
 
 ## The order of work
 
@@ -67,7 +70,7 @@ harness offers for background watching, and act on these:
 | `TOO HOT` | Tell the person now, and say which part. No such line is not proof of a safe temperature: it only compares the printer's own numbers with limits |
 | an error code other than 0 | Tell the person the code; look it up in the maker's documentation, do not guess |
 | `pausing` or `paused`, and you did not send it | Ask the person first: they may have paused it on the screen. Do not guess a cause, and do not resume it yourself |
-| `NO FILAMENT` | The printer's sensor sees no filament. Tell the person at once. The print pauses, and the error code can stay 0. They load filament before anyone resumes. No such line does not prove that plastic comes out: only eyes do |
+| `NO FILAMENT` | The printer's sensor sees no filament. Tell the person at once. The print may pause by itself (it did in one published capture), but do not count on that. The error code can stay 0. They load filament before anyone resumes. No such line does not prove that plastic comes out: only eyes do |
 | `filament ?` | The printer did not say whether it has filament. Ask the person to look |
 | `JOB ENDED` | Ask whether the part is good. This is not proof of a part |
 | `WATCH TIME OVER` | Read the rest of the line. "may still be running": start the watch again. "no contact" or "never reached": you are blind, tell the person now. "no job is running": see the next row |
