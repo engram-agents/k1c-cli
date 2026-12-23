@@ -417,7 +417,8 @@ def watch(host, minutes, say):
             key = (s, error_text(d), d.get("materialDetector1"), at_heat, too_hot(d), num(d, "layer") > 0, unknown)
             q = int(num(d, "printProgress") // 25)
             if key != last or (s == 1 and q > quarter):
-                tell(described(d) + f" | runout sensor {d.get('materialDetector1')}")
+                # published work calls it the runout sensor; a K1C read 0 while filament was feeding: meaning not known here
+                tell(described(d) + f" | materialDetector1 {d.get('materialDetector1')}")
                 last, quarter = key, q
             begun = begun or s in ACTIVE
             if idle_since is None and not begun and s in NO_JOB:

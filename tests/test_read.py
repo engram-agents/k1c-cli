@@ -299,7 +299,7 @@ def test_watch_does_not_cry_too_hot(printer, run, reading):
 
 def milestones(out):
     """The lines watch prints as things happen, without its closing line."""
-    return "\n".join(x for x in out.splitlines() if " | runout sensor " in x)
+    return "\n".join(x for x in out.splitlines() if " | materialDetector1 " in x)
 
 
 def test_watch_reports_it_getting_too_hot_during_a_job(printer, run):
@@ -314,10 +314,11 @@ def test_watch_reports_a_new_error_code(printer, run):
     assert "error code 2564" in milestones(run("watch", "--minutes", "0.005")[1])
 
 
-def test_watch_reports_a_change_of_the_runout_sensor(printer, run):
+def test_watch_shows_materialDetector1_raw_when_it_changes(printer, run):
     printer.d["state"] = 1
     printer.script = [{}, {}, {"materialDetector1": 0}]
-    assert "runout sensor 0" in milestones(run("watch", "--minutes", "0.005")[1])
+    lines = milestones(run("watch", "--minutes", "0.005")[1]).splitlines()
+    assert [x.rsplit(" | ", 1)[1] for x in lines] == ["materialDetector1 1", "materialDetector1 0"]
 
 
 def test_watch_runs_90_minutes_unless_told():
@@ -393,7 +394,7 @@ def test_a_second_loss_of_contact_is_said_at_once(monkeypatch):
 
 def test_contact_coming_back_is_shown_also_when_nothing_changed(monkeypatch):
     lines = watched(monkeypatch, GOOD, None, None, None, GOOD)
-    assert count(lines, "runout sensor") == 2 and "runout sensor" in lines[-2]
+    assert count(lines, "materialDetector1") == 2 and "materialDetector1" in lines[-2]
 
 
 @pytest.mark.parametrize("misses", [1, 2])
@@ -407,7 +408,7 @@ def test_watch_says_when_a_temperature_becomes_unknown_and_known_again(monkeypat
     cold = dict(GOOD, nozzleTemp=25, targetNozzleTemp=0)  # nothing else in the line's key changes with it
     unknown = dict(cold, **{key: ""})
     lines = watched(monkeypatch, cold, cold, unknown, unknown, cold, cold)
-    said = [x for x in lines if " | runout sensor " in x]
+    said = [x for x in lines if " | materialDetector1 " in x]
     assert len(said) == 3 and shown in said[1] and "?" not in said[0] + said[2]
 
 

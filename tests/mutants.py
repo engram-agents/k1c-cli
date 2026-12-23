@@ -79,7 +79,7 @@ MUTANTS = {
     "bare_error_number_ignored": ("printer", 'isinstance(e, dict) else e)', 'isinstance(e, dict) else 0)', "test_control.py"),
     "too_hot_never_said": ("printer", 'return " and ".join(parts)', 'return ""', "test_read.py"),
     "watch_ignores_a_new_error": ("printer", "key = (s, error_text(d), ", "key = (s, ", "test_read.py"),
-    "watch_ignores_the_runout_sensor": ("printer", 'd.get("materialDetector1"), at_heat', "at_heat", "test_read.py"),
+    "watch_ignores_materialDetector1": ("printer", 'd.get("materialDetector1"), at_heat', "at_heat", "test_read.py"),
     "watch_ends_on_a_finished_job": ("printer", "if begun and s in ENDED + (0,):", "if s in ENDED + (0,):", "test_read.py"),
     "upload_ignores_an_http_error": ("printer", "if response.status >= 400:", "if False:", "test_read.py"),
     "no_kill_after_terminate": ("camera", "except subprocess.TimeoutExpired:\n        child.kill()\n        child.wait()\n",

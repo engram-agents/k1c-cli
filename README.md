@@ -138,6 +138,8 @@ and plate temperature. What makes the machine stop goes out.
 ### Watching
 
 - `watch` runs for 90 minutes unless you give `--minutes`.
+- `watch` shows the printer's field `materialDetector1` as it is. Its meaning is not known:
+  on a K1C it read 0 while filament was feeding.
 - If no job is running (idle, finished, failed or stopped), it keeps reading for 60 seconds,
   because a start just pressed on the screen takes a moment. Then it says so and ends.
 - `TOO HOT` names the nozzle or the plate. It appears when the nozzle is more than 15 C
