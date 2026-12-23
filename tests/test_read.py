@@ -183,7 +183,7 @@ def test_upload_that_cannot_connect_is_4(printer, run, gcode, monkeypatch):
 
 # --- watch ---
 
-def test_watch_says_it_only_reads_and_reports_the_end(printer, run):
+def test_watch_says_it_only_reads_and_reports_the_end(printer, run, clock):
     printer.d.update(state=1, printProgress=30)
     printer.script = [{}, {}, {"state": 2, "printProgress": 100}]
     code, out, _ = run("watch", "--minutes", "0.05")
@@ -191,20 +191,20 @@ def test_watch_says_it_only_reads_and_reports_the_end(printer, run):
     assert "30%" in out and "JOB ENDED as finished" in out and printer.sets == []
 
 
-def test_watch_started_on_a_paused_job_reports_its_end(printer, run):
+def test_watch_started_on_a_paused_job_reports_its_end(printer, run, clock):
     printer.d["state"] = 5
     printer.script = [{}, {}, {"state": 4}]
     code, out, _ = run("watch", "--minutes", "0.02")
     assert code == 0 and "JOB ENDED as stopped" in out
 
 
-def test_watch_time_over_is_5(printer, run):
+def test_watch_time_over_is_5(printer, run, clock):
     printer.d["state"] = 1
     code, out, _ = run("watch", "--minutes", "0.005")
     assert code == 5 and "WATCH TIME OVER" in out
 
 
-def test_watch_without_contact_says_so_and_is_5(printer, run, monkeypatch):
+def test_watch_without_contact_says_so_and_is_5(printer, run, monkeypatch, clock):
     monkeypatch.setattr(module.websockets, "connect", dead)
     code, out, _ = run("watch", "--minutes", "0.005")
     assert code == 5 and "NO CONTACT" in out and "never reached" in out
@@ -217,15 +217,15 @@ def short_waits(monkeypatch):
 
 
 @pytest.mark.parametrize("state,name", [(0, "idle"), (2, "finished"), (3, "failed"), (4, "stopped")])
-def test_watch_says_when_no_job_is_running(printer, run, short_waits, state, name):
+def test_watch_says_when_no_job_is_running(printer, run, short_waits, clock, state, name):
     printer.d["state"] = state
-    began = time.monotonic()
+    began = clock.now
     code, out, _ = run("watch", "--minutes", "0.05")
     assert code == 0 and f"no job is running: {name}" in out and "JOB ENDED" not in out
-    assert time.monotonic() - began >= 0.15, "a start just pressed was given no time to show"
+    assert clock.now - began >= 0.15, "a start just pressed was given no time to show"
 
 
-def test_watch_waits_for_a_start_that_is_slow_to_show(printer, run, short_waits):
+def test_watch_waits_for_a_start_that_is_slow_to_show(printer, run, short_waits, clock):
     printer.d["state"] = 2
     printer.script = [{}, {}, {"state": 1}, {}, {"state": 4}]
     code, out, _ = run("watch", "--minutes", "0.05")
@@ -233,7 +233,7 @@ def test_watch_waits_for_a_start_that_is_slow_to_show(printer, run, short_waits)
 
 
 @pytest.mark.parametrize("first", [42, "busy"])
-def test_watch_says_no_job_also_after_an_unclear_first_reading(printer, run, short_waits, first):
+def test_watch_says_no_job_also_after_an_unclear_first_reading(printer, run, short_waits, first, clock):
     printer.d["state"] = first
     printer.script = [{}, {"state": 0}]
     code, out, _ = run("watch", "--minutes", "0.02")
@@ -244,7 +244,7 @@ def test_the_wait_for_a_start_is_a_minute():
     assert module.START_GRACE == 60 and module.NO_CONTACT_REPEAT == 300
 
 
-def test_watch_shorter_than_the_wait_does_not_claim_a_job(printer, run, monkeypatch):
+def test_watch_shorter_than_the_wait_does_not_claim_a_job(printer, run, monkeypatch, clock):
     monkeypatch.setattr(module, "START_GRACE", 30)
     printer.d["state"] = 2
     code, out, _ = run("watch", "--minutes", "0.005")
@@ -252,14 +252,14 @@ def test_watch_shorter_than_the_wait_does_not_claim_a_job(printer, run, monkeypa
     assert "may still be running" not in out and "JOB ENDED" not in out
 
 
-def test_watch_counts_cancelling_as_a_job(printer, run, short_waits):
+def test_watch_counts_cancelling_as_a_job(printer, run, short_waits, clock):
     printer.d["state"] = 7
     printer.script = [{}, {}, {"state": 4}]
     code, out, _ = run("watch", "--minutes", "0.02")
     assert code == 0 and "JOB ENDED as stopped" in out
 
 
-def test_watch_does_not_show_an_old_reading_as_current(printer, run, short_waits):
+def test_watch_does_not_show_an_old_reading_as_current(printer, run, short_waits, clock):
     printer.d.update(state=1, printFileName="part.gcode")
     printer.on_get = lambda n: setattr(printer, "dead", True) if n == 1 else None
     code, out, _ = run("watch", "--minutes", "0.012")
@@ -269,12 +269,12 @@ def test_watch_does_not_show_an_old_reading_as_current(printer, run, short_waits
     assert out.count("NO CONTACT") >= 2, "the warning is not repeated"
 
 
-def test_watch_does_not_repeat_no_contact_at_every_try(printer, run, monkeypatch):
+def test_watch_does_not_repeat_no_contact_at_every_try(printer, run, monkeypatch, clock):
     monkeypatch.setattr(module.websockets, "connect", dead)
     assert run("watch", "--minutes", "0.005")[1].count("NO CONTACT") == 1
 
 
-def test_watch_speaks_again_when_contact_returns(printer, run, short_waits):
+def test_watch_speaks_again_when_contact_returns(printer, run, short_waits, clock):
     printer.d["state"] = 1
     printer.cut_reads = []
     printer.on_get = lambda n: printer.cut_reads.extend([None] * 4) if n == 1 else None
@@ -285,14 +285,14 @@ def test_watch_speaks_again_when_contact_returns(printer, run, short_waits):
 @pytest.mark.parametrize("reading,part", [
     ({"nozzleTemp": 240, "targetNozzleTemp": 220}, "nozzle"), ({"nozzleTemp": 311, "targetNozzleTemp": 0}, "nozzle"),
     ({"bedTemp0": 111, "targetBedTemp0": 0}, "plate"), ({"nozzleTemp": 340, "bedTemp0": 140}, "nozzle and plate")])
-def test_watch_says_too_hot_and_names_the_part(printer, run, reading, part):
+def test_watch_says_too_hot_and_names_the_part(printer, run, reading, part, clock):
     printer.d.update(state=1, **reading)
     assert f"TOO HOT ({part})" in milestones(run("watch", "--minutes", "0.005")[1])
 
 
 @pytest.mark.parametrize("reading", [{"nozzleTemp": 310, "targetNozzleTemp": 300}, {"bedTemp0": 110},
                                      {"nozzleTemp": 200, "targetNozzleTemp": 0}])
-def test_watch_does_not_cry_too_hot(printer, run, reading):
+def test_watch_does_not_cry_too_hot(printer, run, reading, clock):
     printer.d.update(state=1, **reading)
     assert "TOO HOT" not in run("watch", "--minutes", "0.005")[1]
 
@@ -307,19 +307,19 @@ def milestones(out):
     return "\n".join(happening(out.splitlines()))
 
 
-def test_watch_reports_it_getting_too_hot_during_a_job(printer, run):
+def test_watch_reports_it_getting_too_hot_during_a_job(printer, run, clock):
     printer.d["state"] = 1
     printer.script = [{}, {}, {"bedTemp0": 140}]
     assert "TOO HOT (plate)" in milestones(run("watch", "--minutes", "0.005")[1])
 
 
-def test_watch_reports_a_new_error_code(printer, run):
+def test_watch_reports_a_new_error_code(printer, run, clock):
     printer.d["state"] = 1
     printer.script = [{}, {}, {"err": {"errcode": 2564}}]
     assert "error code 2564" in milestones(run("watch", "--minutes", "0.005")[1])
 
 
-def test_watch_prints_a_line_when_the_filament_reading_changes(printer, run):
+def test_watch_prints_a_line_when_the_filament_reading_changes(printer, run, clock):
     printer.d["state"] = 1
     printer.script = [{}, {}, {"materialDetector1": 1}, {}, {"materialDetector1": ""}, {}, {"materialDetector1": "0"}, {},
                       {"materialDetector1": 0}]
@@ -432,7 +432,7 @@ def test_the_line_shows_the_job_while_pausing_or_resuming(printer, run, state, n
 
 
 @pytest.mark.parametrize("state", [6, 8])
-def test_watch_first_seen_pausing_or_resuming_reports_the_end(printer, run, short_waits, state):
+def test_watch_first_seen_pausing_or_resuming_reports_the_end(printer, run, short_waits, state, clock):
     printer.d["state"] = state
     printer.script = [{}, {"state": 4}]
     code, out, _ = run("watch", "--minutes", "0.02")
@@ -465,7 +465,7 @@ def test_a_reading_that_comes_in_a_later_message_is_waited_for(printer, run):
     assert run("status")[1].endswith(" | NO FILAMENT\n")
 
 
-def test_watch_shows_no_filament_that_comes_after_the_pause(printer, run):
+def test_watch_shows_no_filament_that_comes_after_the_pause(printer, run, clock):
     """The order in the published capture: state 5 first, the 1 in the next message."""
     printer.d["state"] = 1
     printer.script = [{}, {"state": 5}, {"materialDetector1": 1}]

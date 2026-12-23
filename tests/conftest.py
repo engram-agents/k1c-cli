@@ -4,6 +4,7 @@ import os
 import socket
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -68,8 +69,8 @@ class Clock:
     def sleep(self, seconds):
         self.now += seconds
 
-    def strftime(self, _):
-        return f"{self.now - 1000:04.0f}s"
+    def strftime(self, form):
+        return time.strftime(form, time.gmtime(self.now - 1000))
 
 
 class FakePrinter:
@@ -222,6 +223,16 @@ def printer(monkeypatch, tmp_path):
         upload.server.server_close()
 
     threading.Thread(target=close, daemon=True).start()  # nothing waits for it, and waiting cost 0.1 s a test
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """The tool's time moves only when it sleeps, so a slow computer changes nothing."""
+    from k1c_cli import printer as module
+
+    fake = Clock()
+    monkeypatch.setattr(module, "time", fake)
+    return fake
 
 
 @pytest.fixture
