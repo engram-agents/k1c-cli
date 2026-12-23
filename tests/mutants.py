@@ -175,6 +175,7 @@ MUTANTS = {
         "printer", "    why = unclear(d)\n    if why:\n        raise Refused(f\"{why}: ",
         "    why = unclear(d) if state(d) == 0 else ''\n    if why:\n        raise Refused(f\"{why}: ",
         "test_control.py"),
+    "every_go2rtc_module_loaded": ("camera", '"app": {"modules": ["api", "webrtc", "mp4"]},', "", "test_snapshot.py"),
 }
 
 

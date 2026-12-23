@@ -13,7 +13,8 @@ Tried once each on a K1C, with this package (2026-12-23): `status`, `files`, `ch
 
 `status`, `check`, `watch` and `snapshot` have changed since those runs. `status` in its current form was
 read once on a real K1C and showed the filament field. The new code of `check`, `watch` and `snapshot`
-is untried on a printer.
+is untried on a printer. That includes the short list of `go2rtc` modules that `snapshot` now loads:
+it is untried on a real camera.
 
 NOT yet tried on a printer: `start`, `pause`, `resume`, `stop`, and this package's `watch`.
 This tool has never sent `start`, `pause`, `resume` or `stop` to a real printer.
@@ -50,7 +51,7 @@ pip install '.[camera]'    # also snapshot
 `snapshot` also needs the [go2rtc](https://github.com/AlexxIT/go2rtc) program.
 Put it on your `PATH`, or name it in the config file.
 You need `go2rtc` 1.9.12 or newer. `snapshot` asks it for its version and refuses an older one,
-because older versions would let other programs on your computer use it while it runs.
+because older versions would leave the whole of its control API open while it runs. See "Camera" below.
 
 ## Config
 
@@ -158,6 +159,9 @@ and plate temperature, and filament at the sensor. What makes the machine stop g
   It never overwrites a file. It needs IPv4.
 - It starts `go2rtc` with a temporary config and ends it again. If `k1c` itself is killed
   hard (`SIGKILL` or `SIGQUIT`), `go2rtc` can be left running. End it yourself then.
+- While the picture is taken (about 14 seconds), other programs on your computer that find the port
+  can reach only the video path. Through it they can make `go2rtc` open a `webrtc:` address of their
+  choice, but not an `http`, `rtsp`, `ffmpeg` or `exec` source.
 - The control address of `go2rtc` is on your own computer only (127.0.0.1). The socket that
   carries the video is on your computer's address in your network.
 - `go2rtc` 1.11.0 also opened UDP sockets on all addresses in a test in an isolated network:

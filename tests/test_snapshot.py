@@ -90,7 +90,7 @@ def go2rtc(tmp_path, monkeypatch):
     (tmp_path / "config.json").write_text(json.dumps({"host": "127.0.0.1", "go2rtc": str(fake.path)}))
     monkeypatch.setenv("K1C_CONFIG", str(tmp_path / "config.json"))
     monkeypatch.setenv("FAKE_RECORD", str(fake.record))
-    monkeypatch.setattr(camera, "API_WAIT", 2.0)
+    monkeypatch.setattr(camera, "API_WAIT", 15.0)  # a loaded computer can take seconds to start the fake
     yield fake
     if fake.record.exists():  # our own fake child, if the code under test left it running
         pid = fake.seen()["pid"]
@@ -147,6 +147,7 @@ def test_the_child_gets_a_config_that_stays_local(go2rtc, with_video, run, tmp_p
     host, port = config["api"]["listen"].rsplit(":", 1)
     assert host == "127.0.0.1" and int(port) > 0
     assert config["api"].get("allow_paths") == ["/api/stream.mp4"], "the rest of the API must stay closed"
+    assert config.get("app") == {"modules": ["api", "webrtc", "mp4"]}, "go2rtc would load more than the picture needs"
     assert all(config[k]["listen"] == "" for k in ("rtsp", "srtp", "webrtc"))
     assert config["webrtc"]["filters"] == {"ips": ["192.0.2.77"], "networks": ["udp4"]}
     assert config["webrtc"]["ice_servers"] == []

@@ -45,8 +45,11 @@ def _free_port():
 
 def child_config(host, address, port):
     """go2rtc reads YAML, and JSON is valid YAML, so no value can break out of its string."""
-    # allow_paths: other programs on this computer must not be able to use the rest of go2rtc's API meanwhile.
-    return {"api": {"listen": f"127.0.0.1:{port}", "allow_paths": ["/api/stream.mp4"]},
+    # While the picture is taken (about 14 seconds), other programs on this computer that find the port can reach
+    # only the video path (allow_paths). Through it they can make go2rtc open a webrtc: address of their choice,
+    # but not an http, rtsp, ffmpeg or exec source: those modules are not loaded (app).
+    return {"app": {"modules": ["api", "webrtc", "mp4"]},
+            "api": {"listen": f"127.0.0.1:{port}", "allow_paths": ["/api/stream.mp4"]},
             "rtsp": {"listen": ""}, "srtp": {"listen": ""},
             "webrtc": {"listen": "", "filters": {"ips": [address], "networks": ["udp4"]}, "ice_servers": []},
             "streams": {"k1c": f"webrtc:http://{host}:{CAMERA_PORT}/call/webrtc_local#format=creality"}}
