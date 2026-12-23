@@ -31,7 +31,7 @@ from that.
 | 1 | Ask which filament is loaded and which plate is on | Answers |
 | 2 | Slice for this printer, this filament, this plate | |
 | 3 | `k1c check FILE.gcode`: read temperatures, time, grams, layers | |
-| 4 | `k1c status`: idle, finished or stopped, and no error | Plate empty and clean, glue if the plate asks for it |
+| 4 | `k1c status`: idle, finished or stopped, no error, and no `?` for the nozzle or plate temperature | Printer on a table that does not shake. Plate empty and clean, glue if the plate asks for it |
 | 5 | `k1c upload FILE.gcode` (never starts anything) | |
 | 6 | Tell them: what, how long, which temperatures. Ask for the yes | Says yes |
 | 7 | They press start on the screen, or `k1c start NAME --yes-from WHO` | Watches the first layers |
@@ -66,6 +66,8 @@ harness offers for background watching, and act on these:
 | `NO CONTACT` | You are blind. Tell the person now; the print may well be running. A "last seen" reading is old, not current |
 | `TOO HOT` | Tell the person now, and say which part. No such line is not proof of a safe temperature: it only compares the printer's own numbers with limits |
 | an error code other than 0 | Tell the person the code; look it up in the maker's documentation, do not guess |
+| `pausing` or `paused`, and you did not send it | Ask the person first: they may have paused it on the screen. Do not guess a cause, and do not resume it yourself |
+| `materialDetector1` | A raw field whose meaning is not known. It has read 0 while filament was feeding well. Conclude nothing from it |
 | `JOB ENDED` | Ask whether the part is good. This is not proof of a part |
 | `WATCH TIME OVER` | Read the rest of the line. "may still be running": start the watch again. "no contact" or "never reached": you are blind, tell the person now. "no job is running": see the next row |
 | `no job is running` | Stop watching. Run `k1c status`, then ask a person how the print ended |
@@ -78,8 +80,9 @@ picture is not a sign that all is well.
 
 - Ordinary stop or pause: a person's yes. Resume needs one too, from somebody who
   can go to the printer: it sets a hot machine moving again. `k1c` refuses to resume
-  while the printer reports an error, or does not say. Then a person looks at the
-  printer first, and presses resume on its screen if all is well.
+  while the printer reports an error or does not say, or while the nozzle or plate
+  temperature cannot be read. Then a person looks at the printer first, and presses
+  resume on its screen if all is well.
 - **A stop only ends a job. It cannot cool a printer that is hot with no job
   running**, and `k1c` has no command that can. Then a person has to go to it.
 - After a stop, `k1c` says "stop confirmed" only if it had seen a job first. Else it
