@@ -428,7 +428,7 @@ def test_stop_waits_for_the_state_and_nothing_else(printer, run, monkeypatch):
     monkeypatch.setattr(module, "READ_SECONDS", 3.0)
     printer.d["state"] = 1
     full = dict(printer.d)
-    for key in ("err", "nozzleTemp", "bedTemp0", "printFileName"):
+    for key in ("err", "nozzleTemp", "bedTemp0", "printFileName", "materialDetector1"):
         del printer.d[key]
     took = []
     printer.on_set = lambda: (took.append(time.monotonic() - began), printer.d.update({**full, "state": 1}))
@@ -711,3 +711,41 @@ def test_an_error_or_an_unknown_temperature_does_not_hold_back_a_pause(printer, 
     spoil(printer, key, value)
     code, out, _ = run("pause", "--yes-from", "Alex")
     assert code == 0 and "pause confirmed" in out and printer.sets == [{"pause": 1}]
+
+
+# --- the filament sensor holds back start and resume, and nothing else ---
+
+NONE_THERE = "the printer's sensor sees no filament"
+NOT_SAID = "the printer did not say whether it has filament"
+
+
+@pytest.mark.parametrize("value,why", [(1, NONE_THERE), ("1", NONE_THERE),
+                                       *[(v, NOT_SAID) for v in ("absent", None, "", "x", 2, -1, 0.5, True, False)]])
+@pytest.mark.parametrize("cmd,state", MAKES_MORE)
+def test_without_filament_at_the_sensor_nothing_is_started_or_resumed(printer, run, cmd, state, value, why):
+    printer.d["state"] = state
+    spoil(printer, "materialDetector1", value)
+    err = refused(printer, run, cmd)
+    assert why in err and (NONE_THERE in err) != (NOT_SAID in err)
+
+
+@pytest.mark.parametrize("value", [0, "0"])
+@pytest.mark.parametrize("cmd,state", MAKES_MORE)
+def test_with_filament_at_the_sensor_they_go(printer, run, cmd, state, value):
+    printer.d.update(state=state, materialDetector1=value)
+    assert run(*argv(cmd, "--yes-from", "Alex"))[0] == 0
+
+
+@pytest.mark.parametrize("cmd,state", MAKES_MORE)
+def test_a_late_filament_reading_is_not_taken_for_a_missing_one(printer, run, cmd, state):
+    printer.d["state"], printer.held = state, ("materialDetector1",)
+    assert run(*argv(cmd, "--yes-from", "Alex"))[0] == 0
+
+
+@pytest.mark.parametrize("value", [1, "absent"])
+@pytest.mark.parametrize("cmd", ["pause", "stop"])
+def test_the_filament_sensor_holds_back_neither_pause_nor_stop(printer, run, cmd, value):
+    printer.d["state"] = 1
+    spoil(printer, "materialDetector1", value)
+    code, out, _ = run(cmd, "--yes-from", "Alex")
+    assert code == 0 and f"{cmd} confirmed" in out and len(printer.sets) == 1

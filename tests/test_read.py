@@ -297,9 +297,14 @@ def test_watch_does_not_cry_too_hot(printer, run, reading):
     assert "TOO HOT" not in run("watch", "--minutes", "0.005")[1]
 
 
+def happening(lines):
+    """The lines watch prints as things happen: not its closing line, not the ones about contact or no job."""
+    other = ("WATCH TIME OVER", "NO CONTACT", "no job is running")
+    return [x for x in lines if " | error code " in x and not any(w in x for w in other)]
+
+
 def milestones(out):
-    """The lines watch prints as things happen, without its closing line."""
-    return "\n".join(x for x in out.splitlines() if " | materialDetector1 " in x)
+    return "\n".join(happening(out.splitlines()))
 
 
 def test_watch_reports_it_getting_too_hot_during_a_job(printer, run):
@@ -314,11 +319,14 @@ def test_watch_reports_a_new_error_code(printer, run):
     assert "error code 2564" in milestones(run("watch", "--minutes", "0.005")[1])
 
 
-def test_watch_shows_materialDetector1_raw_when_it_changes(printer, run):
+def test_watch_prints_a_line_when_the_filament_reading_changes(printer, run):
     printer.d["state"] = 1
-    printer.script = [{}, {}, {"materialDetector1": 0}]
-    lines = milestones(run("watch", "--minutes", "0.005")[1]).splitlines()
-    assert [x.rsplit(" | ", 1)[1] for x in lines] == ["materialDetector1 1", "materialDetector1 0"]
+    printer.script = [{}, {}, {"materialDetector1": 1}, {}, {"materialDetector1": ""}, {}, {"materialDetector1": "0"}, {},
+                      {"materialDetector1": 0}]
+    out = run("watch", "--minutes", "0.01")[1]
+    assert [x.rsplit(" | ", 1)[1] for x in happening(out.splitlines())] == [
+        "error code 0", "NO FILAMENT", "filament ?", "error code 0"]
+    assert "materialDetector1" not in out
 
 
 def test_watch_runs_90_minutes_unless_told():
@@ -357,7 +365,7 @@ def test_a_real_zero_stays_zero(printer, run):
 
 GOOD = {"state": 1, "err": 0, "nozzleTemp": 220, "targetNozzleTemp": 220, "bedTemp0": 55, "targetBedTemp0": 55,
         "printFileName": "part.gcode", "printProgress": 10, "layer": 2, "TotalLayer": 9, "printLeftTime": 600,
-        "materialDetector1": 1}
+        "materialDetector1": 0}
 
 
 def watched(monkeypatch, *readings):
@@ -394,7 +402,7 @@ def test_a_second_loss_of_contact_is_said_at_once(monkeypatch):
 
 def test_contact_coming_back_is_shown_also_when_nothing_changed(monkeypatch):
     lines = watched(monkeypatch, GOOD, None, None, None, GOOD)
-    assert count(lines, "materialDetector1") == 2 and "materialDetector1" in lines[-2]
+    assert len(happening(lines)) == 2 and happening(lines)[-1] == lines[-2]
 
 
 @pytest.mark.parametrize("misses", [1, 2])
@@ -408,7 +416,7 @@ def test_watch_says_when_a_temperature_becomes_unknown_and_known_again(monkeypat
     cold = dict(GOOD, nozzleTemp=25, targetNozzleTemp=0)  # nothing else in the line's key changes with it
     unknown = dict(cold, **{key: ""})
     lines = watched(monkeypatch, cold, cold, unknown, unknown, cold, cold)
-    said = [x for x in lines if " | materialDetector1 " in x]
+    said = happening(lines)
     assert len(said) == 3 and shown in said[1] and "?" not in said[0] + said[2]
 
 
@@ -429,3 +437,38 @@ def test_watch_first_seen_pausing_or_resuming_reports_the_end(printer, run, shor
     printer.script = [{}, {"state": 4}]
     code, out, _ = run("watch", "--minutes", "0.02")
     assert code == 0 and "JOB ENDED as stopped" in out and "no job is running" not in out
+
+
+# --- the filament sensor: 0 = filament, 1 = none, anything else = unknown ---
+
+UNKNOWN_FILAMENT = ["absent", None, "", "x", 2, -1, 0.5, True, False]
+
+
+def set_filament(printer, value):
+    if value == "absent":
+        del printer.d["materialDetector1"]
+    else:
+        printer.d["materialDetector1"] = value
+
+
+@pytest.mark.parametrize("value,end", [(0, "error code 0"), ("0", "error code 0"), (1, "NO FILAMENT"), ("1", "NO FILAMENT"),
+                                       *[(v, "filament ?") for v in UNKNOWN_FILAMENT]])
+def test_the_line_says_when_there_is_no_filament_or_no_reading(printer, run, value, end):
+    set_filament(printer, value)
+    code, out, _ = run("status")
+    assert code == 0 and out.rstrip("\n").rsplit(" | ", 1)[1] == end
+
+
+def test_a_reading_that_comes_in_a_later_message_is_waited_for(printer, run):
+    printer.d.update(state=5, materialDetector1=1)
+    printer.held = ("materialDetector1",)
+    assert run("status")[1].endswith(" | NO FILAMENT\n")
+
+
+def test_watch_shows_no_filament_that_comes_after_the_pause(printer, run):
+    """The order in the published capture: state 5 first, the 1 in the next message."""
+    printer.d["state"] = 1
+    printer.script = [{}, {"state": 5}, {"materialDetector1": 1}]
+    lines = happening(run("watch", "--minutes", "0.005")[1].splitlines())
+    assert len(lines) == 3 and "paused" in lines[1] and "NO FILAMENT" not in lines[1]
+    assert "paused" in lines[2] and lines[2].endswith(" | NO FILAMENT")

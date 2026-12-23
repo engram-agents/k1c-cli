@@ -103,8 +103,8 @@ Notes:
 - `upload` refuses a name that is already on the printer. Names may use letters,
   digits, dot, dash and underscore, and must end in `.gcode`.
 - `start` refuses if the printer is busy, reports an error, does not say clearly whether it
-  has one, or sends no readable temperature. `--self-test` asks the printer to run its self
-  test first.
+  has one, sends no readable temperature, or does not say that filament is at the sensor.
+  `--self-test` asks the printer to run its self test first.
 - A number that the printer did not send, or that cannot be read, is shown as `?`.
   It is unknown, not zero.
 - "started" and "confirmed" are printed only after the printer's state was read back.
@@ -113,12 +113,13 @@ Notes:
 ### Stopping
 
 One rule: `start` and `resume` make the machine do more. Each is sent only when the read
-before it says clearly all three of these: the right state, error code 0, and a readable nozzle
-and plate temperature. What makes the machine stop goes out.
+before it says clearly all four of these: the right state, error code 0, a readable nozzle
+and plate temperature, and filament at the sensor. What makes the machine stop goes out.
 
 - The right state is idle, finished or stopped for `start`, and paused for `resume`.
 - If `resume` is refused, a person must look at the printer. Resume can also be pressed on its screen.
-- `pause` looks at the state only. An error or an unknown temperature does not hold back a pause.
+- `pause` looks at the state only. An error, an unknown temperature or the filament sensor does not
+  hold back a pause.
 
 - `stop --yes-from WHO` reads the state first, and waits for nothing else. It is refused
   only when the printer is idle, finished or stopped (states 0, 2 and 4). If the state
@@ -138,8 +139,8 @@ and plate temperature. What makes the machine stop goes out.
 ### Watching
 
 - `watch` runs for 90 minutes unless you give `--minutes`.
-- `watch` shows the printer's field `materialDetector1` as it is. Its meaning is not known:
-  on a K1C it read 0 while filament was feeding.
+- `status` and `watch` end a line with `NO FILAMENT` when the filament sensor sees none, and
+  with `filament ?` when the printer did not say. See "The filament sensor" below.
 - If no job is running (idle, finished, failed or stopped), it keeps reading for 60 seconds,
   because a start just pressed on the screen takes a moment. Then it says so and ends.
 - `TOO HOT` names the nozzle or the plate. It appears when the nozzle is more than 15 C
@@ -183,8 +184,15 @@ loads skills from.
 The captures are those of `ha_creality_ws` (below), from a K1C on firmware 1.3.5.22.
 
 In one pause on a K1C, made by a person on the printer's screen, the error code stayed 0.
-What the error code is after a filament runout is still unknown. If the printer keeps a code
-other than 0 then, `resume` is refused and a person must press resume on the screen.
+
+### The filament sensor
+
+The printer's field `materialDetector1` is 0 when there is filament at the sensor and 1 when there
+is none. This comes from [one published capture of a real runout](https://github.com/3dg1luk43/ha_creality_ws/blob/58c00818/tools/tests/fixtures/k1c_runout.jsonl)
+on a K1C, firmware 1.3.5.22. It is not our own test. In it the printer paused, the field became 1
+just after, and the error code stayed 0.
+
+0 does not prove that plastic comes out of the nozzle.
 
 ## Exit codes
 

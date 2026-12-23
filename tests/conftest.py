@@ -78,7 +78,7 @@ class FakePrinter:
     def __init__(self):
         self.d = {"state": 0, "err": {"errcode": 0}, "nozzleTemp": "25.0", "targetNozzleTemp": 0, "bedTemp0": "24.0",
                   "targetBedTemp0": 0, "printFileName": "", "printProgress": 0, "layer": 0, "TotalLayer": 0,
-                  "printLeftTime": 0, "materialDetector1": 1}
+                  "printLeftTime": 0, "materialDetector1": 0}
         self.files = [{"name": "part.gcode", "path": "/store/gcodes/part.gcode", "file_size": 10, "timeCost": 60}]
         self.sets, self.gets, self.oks = [], [], 0
         self.deaf = False          # set commands are ignored
@@ -92,6 +92,7 @@ class FakePrinter:
         self.on_get = None         # called with the number of each state read, after it is answered
         self.cut_reads = []        # one entry per state read to cut off: a partial reply to send first, or None
         self.after_start = None    # the file name shown after a start, if not the one asked for
+        self.held = ()             # fields sent in a second message, after the rest of a state read
 
     def handle(self, ws):
         try:
@@ -147,7 +148,9 @@ class FakePrinter:
             if self.script:
                 self.d.update(self.script.pop(0))
             d = {k: v for k, v in self.d.items() if not (self.stateless and k == "state")}
-            ws.send(json.dumps(d))
+            ws.send(json.dumps({k: v for k, v in d.items() if k not in self.held}))
+            if self.held:
+                ws.send(json.dumps({k: v for k, v in d.items() if k in self.held}))
             if self.on_get:
                 self.on_get(self.gets.count("state"))
 

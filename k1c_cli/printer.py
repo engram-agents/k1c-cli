@@ -2,7 +2,8 @@
 
 Three rules hold everywhere here. A command is called done only after the printer's state was read back.
 Once something has been sent, every failure is NotConfirmed, never Unreachable. And what makes the machine
-do more (start, resume) wants a clear state, error code 0 and readable temperatures; a stop goes out.
+do more (start, resume) wants a clear state, error code 0, readable temperatures and filament at the
+sensor; a stop goes out.
 """
 import asyncio
 import http.client
@@ -43,7 +44,7 @@ STATES = {0: "idle", 1: "printing", 2: "finished", 3: "failed", 4: "stopped", 5:
 ENDED = (2, 3, 4)
 ACTIVE = (1, 5, 6, 7, 8, 9)  # printing, paused, pausing, cancelling, resuming, starting: there is a job
 NO_JOB = (0, 2, 3, 4)
-NEED = ("state", "err", "nozzleTemp", "bedTemp0", "printFileName")
+NEED = ("state", "err", "nozzleTemp", "bedTemp0", "printFileName", "materialDetector1")
 CONTACT = (OSError, asyncio.TimeoutError, UnicodeError, http.client.HTTPException, WebSocketException)
 
 # pause, resume, stop: (states that count as done, what is sent)
@@ -53,6 +54,9 @@ CONTROLS = {"pause": ((5,), {"pause": 1}), "resume": ((1,), {"pause": 0}), "stop
 NEEDED = {"pause": 1, "resume": 5}
 NOTHING_TO_STOP = (0, 2, 4)
 FINISHED = 2
+# materialDetector1 is 0 with filament and 1 without. Source: a published capture of a runout on a K1C (1.3.5.22),
+# github.com/3dg1luk43/ha_creality_ws, tools/tests/fixtures/k1c_runout.jsonl at commit 58c00818.
+FILAMENT_MARK = {True: "", False: " | NO FILAMENT", None: " | filament ?"}  # how a line ends
 TEMPERATURES = (("nozzleTemp", "nozzle temperature"), ("bedTemp0", "plate temperature"))
 LOOK = "a person must look at the printer; resume can also be pressed on its screen"
 
@@ -73,6 +77,11 @@ def reading(d, key):
 def shown(d, key, per=1):
     value = reading(d, key)
     return "?" if value is None else f"{value / per:.0f}"
+
+
+def filament(d):
+    """True: filament at the sensor. False: none. None: the printer did not say."""
+    return {0: True, 1: False}.get(whole(d.get("materialDetector1")))
 
 
 def state(d):
@@ -111,6 +120,10 @@ def unclear(d):
     missing = [f"no readable {label}" for key, label in TEMPERATURES if reading(d, key) is None]
     if missing:
         found.append("the printer sent " + " and ".join(missing))
+    if filament(d) is False:
+        found.append("the printer's sensor sees no filament")
+    elif filament(d) is None:
+        found.append("the printer did not say whether it has filament")
     return "; ".join(found)
 
 
@@ -130,7 +143,8 @@ def line(d):
         text += (f" {file_of(d) or '?'}: {shown(d, 'printProgress')}%, layer {shown(d, 'layer')}"
                  f"/{shown(d, 'TotalLayer')}, about {shown(d, 'printLeftTime', 60)} min left")
     return text + (f" | nozzle {shown(d, 'nozzleTemp')} (target {shown(d, 'targetNozzleTemp')}) C,"
-                   f" plate {shown(d, 'bedTemp0')} (target {shown(d, 'targetBedTemp0')}) C | error code {error_text(d)}")
+                   f" plate {shown(d, 'bedTemp0')} (target {shown(d, 'targetBedTemp0')}) C | error code {error_text(d)}"
+                   + FILAMENT_MARK[filament(d)])
 
 
 async def _talk(host, send, until, seconds, sent, d):
@@ -414,11 +428,10 @@ def watch(host, minutes, say):
             target = num(d, "targetNozzleTemp")
             at_heat = target > 170 and num(d, "nozzleTemp") >= target - 5
             unknown = tuple(reading(d, k) is None for k, _ in TEMPERATURES)
-            key = (s, error_text(d), d.get("materialDetector1"), at_heat, too_hot(d), num(d, "layer") > 0, unknown)
+            key = (s, error_text(d), filament(d), at_heat, too_hot(d), num(d, "layer") > 0, unknown)
             q = int(num(d, "printProgress") // 25)
             if key != last or (s == 1 and q > quarter):
-                # published work calls it the runout sensor; a K1C read 0 while filament was feeding: meaning not known here
-                tell(described(d) + f" | materialDetector1 {d.get('materialDetector1')}")
+                tell(described(d))
                 last, quarter = key, q
             begun = begun or s in ACTIVE
             if idle_since is None and not begun and s in NO_JOB:

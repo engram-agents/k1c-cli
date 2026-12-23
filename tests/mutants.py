@@ -79,7 +79,7 @@ MUTANTS = {
     "bare_error_number_ignored": ("printer", 'isinstance(e, dict) else e)', 'isinstance(e, dict) else 0)', "test_control.py"),
     "too_hot_never_said": ("printer", 'return " and ".join(parts)', 'return ""', "test_read.py"),
     "watch_ignores_a_new_error": ("printer", "key = (s, error_text(d), ", "key = (s, ", "test_read.py"),
-    "watch_ignores_materialDetector1": ("printer", 'd.get("materialDetector1"), at_heat', "at_heat", "test_read.py"),
+    "watch_ignores_the_filament_sensor": ("printer", "filament(d), at_heat", "at_heat", "test_read.py"),
     "watch_ends_on_a_finished_job": ("printer", "if begun and s in ENDED + (0,):", "if s in ENDED + (0,):", "test_read.py"),
     "upload_ignores_an_http_error": ("printer", "if response.status >= 400:", "if False:", "test_read.py"),
     "no_kill_after_terminate": ("camera", "except subprocess.TimeoutExpired:\n        child.kill()\n        child.wait()\n",
@@ -145,6 +145,28 @@ MUTANTS = {
     "pause_wait_still_60": ("printer", '"pause": 120', '"pause": 60', "test_control.py"),
     "resume_wait_still_60": ("printer", '"resume": 120', '"resume": 60', "test_control.py"),
     "no_job_line_while_between": ("printer", "if s in (1, 5, 6, 8):", "if s in (1, 5):", "test_read.py"),
+    "start_sent_without_filament": (
+        "printer", "    why = unclear(d)\n    if why:\n        raise Refused(f\"{why}: ",
+        "    why = unclear({**d, 'materialDetector1': 0} if filament(d) is False else d)\n    if why:\n        raise Refused(f\"{why}: ", "test_control.py"),
+    "start_sent_with_the_filament_unknown": (
+        "printer", "    why = unclear(d)\n    if why:\n        raise Refused(f\"{why}: ",
+        "    why = unclear({**d, 'materialDetector1': 0} if filament(d) is None else d)\n    if why:\n        raise Refused(f\"{why}: ", "test_control.py"),
+    "resume_sent_without_filament": (
+        "printer", 'why = unclear(d) if action == "resume" else ""',
+        'why = unclear({**d, "materialDetector1": 0} if filament(d) is False else d) if action == "resume" else ""',
+        "test_control.py"),
+    "resume_sent_with_the_filament_unknown": (
+        "printer", 'why = unclear(d) if action == "resume" else ""',
+        'why = unclear({**d, "materialDetector1": 0} if filament(d) is None else d) if action == "resume" else ""',
+        "test_control.py"),
+    "pause_held_back_by_filament": (
+        "printer", 'why = unclear(d) if action == "resume" else ""',
+        'why = unclear(d) if action == "resume" else ("" if filament(d) else "x")', "test_control.py"),
+    "stop_held_back_by_filament": ("printer", "if state(d) in NOTHING_TO_STOP:",
+                                   "if state(d) in NOTHING_TO_STOP or filament(d) is False:", "test_control.py"),
+    "no_filament_never_shown": ("printer", '" | NO FILAMENT"', '""', "test_read.py"),
+    "unknown_filament_shown_as_fine": ("printer", '" | filament ?"', '""', "test_read.py"),
+    "filament_not_waited_for": ("printer", '"printFileName", "materialDetector1")', '"printFileName")', "test_control.py"),
 }
 
 
