@@ -130,8 +130,8 @@ and plate temperature. What makes the machine stop goes out.
 - `stop` waits up to 90 seconds to read back "idle" or "stopped". If the printer says the
   job had already finished, the tool says the stop was sent, not "confirmed".
 - "stop confirmed" is said only when the read before the stop showed a job: printing, paused,
-  cancelling or starting (states 1, 5, 7 and 9). After any other stop, also an emergency stop,
-  the tool says the stop was sent and no job is running now.
+  pausing, cancelling, resuming or starting (states 1, 5, 6, 7, 8 and 9). After any other stop,
+  also an emergency stop, the tool says the stop was sent and no job is running now.
 - `stop` only ends a job. It cannot cool a printer that is not printing.
 - `start`, `pause` and `resume` refuse an unknown or missing state.
 
@@ -173,10 +173,16 @@ loads skills from.
 | 3 | failed | not recorded as seen; the name is an assumption |
 | 4 | stopped | on a K1C, or in captures from one |
 | 5 | paused | on a K1C, or in captures from one |
+| 6 | pausing | on a K1C, in one job; the name is our reading |
 | 7 | cancelling | only in published captures |
+| 8 | resuming | on a K1C, in one job; the name is our reading |
 | 9 | starting | only in published captures |
 
 The captures are those of `ha_creality_ws` (below), from a K1C on firmware 1.3.5.22.
+
+In one pause on a K1C, made by a person on the printer's screen, the error code stayed 0.
+What the error code is after a filament runout is still unknown. If the printer keeps a code
+other than 0 then, `resume` is refused and a person must press resume on the screen.
 
 ## Exit codes
 

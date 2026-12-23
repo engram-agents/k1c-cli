@@ -23,7 +23,8 @@ HTTP_PORT = 80
 READ_SECONDS = 8
 LIST_SECONDS = 12
 SEND_LINGER = 1.5
-CONFIRM_SECONDS = {"start": 40, "pause": 60, "resume": 60, "stop": 90}  # a cancel during self-test can take 45 s
+CONFIRM_SECONDS = {"start": 40, "pause": 120, "resume": 120, "stop": 90}
+# Seen on a K1C: a cancel during self-test took 45 s; pausing took 30 s and resuming 45 s with a hot nozzle.
 CONFIRM_POLL = 2
 HTTP_TIMEOUT = 120
 UPLOAD_POLLS = 5
@@ -35,9 +36,12 @@ NOZZLE_ALARM_C = gcode.MAX_NOZZLE_C + 10
 PLATE_ALARM_C = gcode.MAX_PLATE_C + 10
 
 # 0,1,2,4,5 were read on a K1C or in captures from one on firmware 1.3.5.22; 7 and 9 only in those captures.
-STATES = {0: "idle", 1: "printing", 2: "finished", 3: "failed", 4: "stopped", 5: "paused", 7: "cancelling", 9: "starting"}
+# 6 and 8 were read on a K1C on 1.3.5.22 in one job, when a person paused and resumed on the screen.
+# Their names are our reading of the order of states, not a documented meaning.
+STATES = {0: "idle", 1: "printing", 2: "finished", 3: "failed", 4: "stopped", 5: "paused", 6: "pausing",
+          7: "cancelling", 8: "resuming", 9: "starting"}
 ENDED = (2, 3, 4)
-ACTIVE = (1, 5, 7, 9)     # printing, paused, cancelling, starting: there is a job
+ACTIVE = (1, 5, 6, 7, 8, 9)  # printing, paused, pausing, cancelling, resuming, starting: there is a job
 NO_JOB = (0, 2, 3, 4)
 NEED = ("state", "err", "nozzleTemp", "bedTemp0", "printFileName")
 CONTACT = (OSError, asyncio.TimeoutError, UnicodeError, http.client.HTTPException, WebSocketException)
@@ -122,7 +126,7 @@ def state_name(d):
 def line(d):
     s = state(d)
     text = state_name(d)
-    if s in (1, 5):
+    if s in (1, 5, 6, 8):
         text += (f" {file_of(d) or '?'}: {shown(d, 'printProgress')}%, layer {shown(d, 'layer')}"
                  f"/{shown(d, 'TotalLayer')}, about {shown(d, 'printLeftTime', 60)} min left")
     return text + (f" | nozzle {shown(d, 'nozzleTemp')} (target {shown(d, 'targetNozzleTemp')}) C,"

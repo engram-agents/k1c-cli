@@ -6,7 +6,10 @@ import time
 
 import pytest
 
+from conftest import Clock
 from k1c_cli import printer as module
+
+REAL_CONFIRM = dict(module.CONFIRM_SECONDS)  # read before any test shortens it
 
 ALL_CONTROL = [("start", 0), ("pause", 1), ("resume", 5), ("stop", 1)]
 
@@ -92,12 +95,12 @@ SENT = ("the stop was sent; the printer says no job is running now. "
 
 
 @pytest.mark.parametrize("who", WHO)
-@pytest.mark.parametrize("state", [3, 7, 6, 42, -1, 2.5])
+@pytest.mark.parametrize("state", [3, 6, 7, 8, 42, -1, 2.5])
 def test_stop_is_sent_in_every_other_state(printer, run, state, who):
     printer.d["state"] = state
     code, out, _ = run("stop", *who)
-    # only 7 of these is a job; 2.5 is not a whole number, so it counts as unreadable
-    said = "stop confirmed" if state == 7 and who[0] == "--yes-from" else SENT
+    # 6, 7 and 8 are a job; 2.5 is not a whole number, so it counts as unreadable
+    said = "stop confirmed" if state in (6, 7, 8) and who[0] == "--yes-from" else SENT
     assert code == 0 and said in out and printer.sets == [{"stop": 1}]
 
 
@@ -176,8 +179,34 @@ def test_a_command_the_printer_ignores_is_never_called_done(printer, run, cmd, s
     assert "confirmed" not in out and "started" not in out
 
 
+@pytest.mark.parametrize("cmd,before,between,after", [("pause", 1, 6, 5), ("resume", 5, 8, 1)])
+def test_a_slow_change_of_state_is_still_confirmed(printer, run, monkeypatch, cmd, before, between, after):
+    clock, sent_at = Clock(), []
+    monkeypatch.setattr(module, "time", clock)
+    monkeypatch.setattr(module, "CONFIRM_SECONDS", REAL_CONFIRM)
+    monkeypatch.setattr(module, "CONFIRM_POLL", 2)
+    printer.d["state"], printer.deaf = before, True
+    printer.on_set = lambda: (sent_at.append(clock.now), printer.d.update(state=between))
+
+    def arrive(n):
+        if sent_at and clock.now - sent_at[0] >= 75:  # longer than the old limit of 60 s
+            printer.d["state"] = after
+
+    printer.on_get = arrive
+    code, out, _ = run(cmd, "--yes-from", "Alex")
+    assert code == 0 and f"{cmd} confirmed" in out
+
+
+@pytest.mark.parametrize("state", [6, 8])
+@pytest.mark.parametrize("cmd", ["start", "pause", "resume"])
+def test_nothing_else_is_sent_while_pausing_or_resuming(printer, run, cmd, state):
+    printer.d["state"] = state
+    assert run(*argv(cmd, "--yes-from", "Alex"))[0] == 1
+    assert printer.sets == [] and not printer.log.exists()
+
+
 def test_the_wait_for_confirmation_is_the_documented_one():
-    assert module.CONFIRM_SECONDS == {"start": 40, "pause": 60, "resume": 60, "stop": 90}
+    assert module.CONFIRM_SECONDS == {"start": 40, "pause": 120, "resume": 120, "stop": 90}
 
 
 @pytest.mark.parametrize("cmd,state", ALL_CONTROL)
@@ -446,7 +475,7 @@ def test_a_stop_with_a_blank_name_still_reads_first(printer, run):
 
 
 @pytest.mark.parametrize("after", [0, 4])
-@pytest.mark.parametrize("before,who", [(0, WHO[1]), (1, WHO[1]), ("busy", WHO[0]), (3, WHO[0]), (6, WHO[0]),
+@pytest.mark.parametrize("before,who", [(0, WHO[1]), (1, WHO[1]), ("busy", WHO[0]), (3, WHO[0]), (-1, WHO[0]),
                                         (42, WHO[0])])
 def test_without_a_job_seen_first_a_stop_is_not_called_confirmed(printer, run, before, who, after):
     printer.d["state"], printer.deaf = before, True
@@ -455,7 +484,7 @@ def test_without_a_job_seen_first_a_stop_is_not_called_confirmed(printer, run, b
     assert code == 0 and out.startswith(SENT) and "confirmed" not in out and "nozzle" in out
 
 
-@pytest.mark.parametrize("before", [1, 5, 7, 9])
+@pytest.mark.parametrize("before", [1, 5, 6, 7, 8, 9])
 def test_a_job_seen_first_and_then_gone_is_confirmed(printer, run, before):
     printer.d["state"] = before
     code, out, _ = run("stop", "--yes-from", "Alex")

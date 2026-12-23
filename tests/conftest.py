@@ -57,6 +57,21 @@ def own_environment(monkeypatch, tmp_path):
     monkeypatch.setenv("K1C_LOG", str(tmp_path / "actions.jsonl"))
 
 
+class Clock:
+    """A clock that only moves when the tool sleeps."""
+
+    now = 1000.0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+    def strftime(self, _):
+        return f"{self.now - 1000:04.0f}s"
+
+
 class FakePrinter:
     """One printer state, served over a websocket. Every set command is recorded."""
 

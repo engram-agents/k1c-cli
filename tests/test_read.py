@@ -9,7 +9,7 @@ import time
 
 import pytest
 
-from conftest import GCODE, ROOT, multipart
+from conftest import GCODE, ROOT, Clock, multipart
 from k1c_cli import printer as module
 
 
@@ -359,19 +359,6 @@ GOOD = {"state": 1, "err": 0, "nozzleTemp": 220, "targetNozzleTemp": 220, "bedTe
         "materialDetector1": 1}
 
 
-class Clock:
-    now = 1000.0
-
-    def monotonic(self):
-        return self.now
-
-    def sleep(self, seconds):
-        self.now += seconds
-
-    def strftime(self, _):
-        return f"{self.now - 1000:04.0f}s"
-
-
 def watched(monkeypatch, *readings):
     """Run watch over these reads, 5 s apart; None is a read that fails. Returns the lines after the first."""
     left = list(readings)
@@ -422,3 +409,22 @@ def test_watch_says_when_a_temperature_becomes_unknown_and_known_again(monkeypat
     lines = watched(monkeypatch, cold, cold, unknown, unknown, cold, cold)
     said = [x for x in lines if " | runout sensor " in x]
     assert len(said) == 3 and shown in said[1] and "?" not in said[0] + said[2]
+
+
+# --- 6 (pausing) and 8 (resuming) are part of a job ---
+
+BETWEEN = [(6, "pausing"), (8, "resuming")]
+
+
+@pytest.mark.parametrize("state,name", BETWEEN)
+def test_the_line_shows_the_job_while_pausing_or_resuming(printer, run, state, name):
+    printer.d.update(state=state, printFileName="part.gcode", printProgress=30, layer=3, TotalLayer=10, printLeftTime=600)
+    assert run("status")[1].startswith(f"{name} part.gcode: 30%, layer 3/10, about 10 min left | ")
+
+
+@pytest.mark.parametrize("state", [6, 8])
+def test_watch_first_seen_pausing_or_resuming_reports_the_end(printer, run, short_waits, state):
+    printer.d["state"] = state
+    printer.script = [{}, {"state": 4}]
+    code, out, _ = run("watch", "--minutes", "0.02")
+    assert code == 0 and "JOB ENDED as stopped" in out and "no job is running" not in out
