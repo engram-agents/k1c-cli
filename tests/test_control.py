@@ -15,6 +15,7 @@ def argv(cmd, *extra):
 
 
 def rows(path):
+    assert path.exists(), "no row was written to the action log"
     return [json.loads(x) for x in path.read_text().splitlines()]
 
 

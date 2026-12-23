@@ -13,6 +13,7 @@ import time
 import uuid
 
 import websockets
+from websockets.exceptions import WebSocketException  # websockets loads its parts only when asked for by name
 
 from . import NotConfirmed, Refused, Unreachable, config, gcode
 
@@ -32,7 +33,7 @@ WATCH_INTERVAL = 5
 STATES = {0: "idle", 1: "printing", 2: "finished", 3: "failed", 4: "stopped", 5: "paused", 7: "cancelling", 9: "starting"}
 ENDED = (2, 3, 4)
 NEED = ("state", "err", "nozzleTemp", "bedTemp0", "printFileName")
-CONTACT = (OSError, asyncio.TimeoutError, UnicodeError, http.client.HTTPException, websockets.exceptions.WebSocketException)
+CONTACT = (OSError, asyncio.TimeoutError, UnicodeError, http.client.HTTPException, WebSocketException)
 
 # pause, resume, stop: (states that count as done, states it may be sent in, what is sent)
 CONTROLS = {"pause": ((5,), (1,), {"pause": 1}), "resume": ((1,), (5,), {"pause": 0}),

@@ -138,7 +138,7 @@ def test_the_child_gets_a_config_that_stays_local(go2rtc, with_video, run, tmp_p
     config = go2rtc.seen()["config"]
     host, port = config["api"]["listen"].rsplit(":", 1)
     assert host == "127.0.0.1" and int(port) > 0
-    assert config["api"]["allow_paths"] == ["/api/stream.mp4"], "the rest of the API must stay closed"
+    assert config["api"].get("allow_paths") == ["/api/stream.mp4"], "the rest of the API must stay closed"
     assert all(config[k]["listen"] == "" for k in ("rtsp", "srtp", "webrtc"))
     assert config["webrtc"]["filters"] == {"ips": ["192.0.2.77"], "networks": ["udp4"]}
     assert config["webrtc"]["ice_servers"] == []

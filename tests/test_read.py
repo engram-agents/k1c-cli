@@ -1,15 +1,24 @@
 """status, files, check, upload and watch, against a fake printer."""
 import http.client
 import json
+import subprocess
+import sys
 
 import pytest
 
-from conftest import GCODE, multipart
+from conftest import GCODE, ROOT, multipart
 from k1c_cli import printer as module
 
 
 def dead(*a, **k):
     raise OSError("off")
+
+
+def test_the_command_starts_in_a_clean_interpreter():
+    """The fakes import parts of websockets that the tool would otherwise have to import itself."""
+    done = subprocess.run([sys.executable, "-m", "k1c_cli.cli", "--help"], cwd=ROOT, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr[-300:]
+    assert "usage: k1c" in done.stdout
 
 
 def test_status_line_and_json(printer, run):

@@ -11,7 +11,7 @@ SKIPPED = {".git", ".venv", "__pycache__", ".pytest_cache", "build", "dist"}
 
 def files():
     """Every tracked file, and new ones not yet added. Without git, every file here."""
-    if os.path.isdir(os.path.join(ROOT, ".git")):
+    if os.path.exists(os.path.join(ROOT, ".git")):  # a folder, or a file in a linked checkout
         out = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=ROOT,
                              capture_output=True, check=True, text=True).stdout
         return [p for p in out.split("\0") if p]
@@ -34,7 +34,7 @@ def test_no_private_address_or_host_path_in_any_file():
     assert "README.md" in names and "k1c_cli/cli.py" in names
     found = []
     for name in names:
-        with open(os.path.join(ROOT, name), encoding="utf-8") as f:
+        with open(os.path.join(ROOT, name), encoding="utf-8", errors="replace") as f:
             for number, line in enumerate(f, 1):
                 if PRIVATE.search(line) or HOST_PATH.search(line):
                     found.append(f"{name}:{number}")
