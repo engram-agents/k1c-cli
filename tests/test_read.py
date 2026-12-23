@@ -2,6 +2,7 @@
 import http.client
 import json
 import re
+import socket
 import subprocess
 import sys
 import time
@@ -173,9 +174,10 @@ def test_contact_lost_while_waiting_for_the_listing_is_3(printer, run, gcode, mo
 
 
 def test_upload_that_cannot_connect_is_4(printer, run, gcode, monkeypatch):
-    printer.upload.server.shutdown()
-    printer.upload.server.server_close()
-    code, _, err = run("upload", gcode())
+    with socket.socket() as nobody:  # bound and not listening: refused, and nobody else can take the port
+        nobody.bind(("127.0.0.1", 0))
+        monkeypatch.setattr(module, "HTTP_PORT", nobody.getsockname()[1])
+        code, _, err = run("upload", gcode())
     assert code == 4 and "cannot reach the printer" in err
 
 
@@ -321,3 +323,102 @@ def test_watch_reports_a_change_of_the_runout_sensor(printer, run):
 def test_watch_runs_90_minutes_unless_told():
     from k1c_cli.cli import parser
     assert parser().parse_args(["watch"]).minutes == 90
+
+
+# --- a number the printer did not send is "?", never 0 ---
+
+NUMBERS = ("nozzleTemp", "targetNozzleTemp", "bedTemp0", "targetBedTemp0", "printProgress", "layer", "TotalLayer",
+           "printLeftTime")
+
+
+@pytest.mark.parametrize("value", ["absent", None, "", "x", "nan", True])
+def test_an_unknown_number_is_shown_as_a_question_mark(printer, run, value):
+    printer.d.update(state=1, printFileName="part.gcode")
+    for key in NUMBERS:
+        if value == "absent":
+            del printer.d[key]
+        else:
+            printer.d[key] = value
+    code, out, _ = run("status")
+    assert code == 0 and out == ("printing part.gcode: ?%, layer ?/?, about ? min left | "
+                                 "nozzle ? (target ?) C, plate ? (target ?) C | error code 0\n")
+
+
+def test_a_real_zero_stays_zero(printer, run):
+    printer.d.update(state=1, printFileName="part.gcode")
+    for key in NUMBERS:
+        printer.d[key] = 0
+    assert run("status")[1] == ("printing part.gcode: 0%, layer 0/0, about 0 min left | "
+                                "nozzle 0 (target 0) C, plate 0 (target 0) C | error code 0\n")
+
+
+# --- watch, on a clock that only moves when watch sleeps ---
+
+GOOD = {"state": 1, "err": 0, "nozzleTemp": 220, "targetNozzleTemp": 220, "bedTemp0": 55, "targetBedTemp0": 55,
+        "printFileName": "part.gcode", "printProgress": 10, "layer": 2, "TotalLayer": 9, "printLeftTime": 600,
+        "materialDetector1": 1}
+
+
+class Clock:
+    now = 1000.0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+    def strftime(self, _):
+        return f"{self.now - 1000:04.0f}s"
+
+
+def watched(monkeypatch, *readings):
+    """Run watch over these reads, 5 s apart; None is a read that fails. Returns the lines after the first."""
+    left = list(readings)
+
+    def read(host):
+        reading = left.pop(0)
+        if reading is None:
+            raise module.Unreachable("off")
+        return dict(reading)
+
+    monkeypatch.setattr(module, "read", read)
+    monkeypatch.setattr(module, "time", Clock())
+    lines = []
+    assert module.watch("192.0.2.10", (5 * len(readings) - 1) / 60, lines.append) == 5
+    assert left == []
+    return lines[1:]
+
+
+def count(lines, word):
+    return sum(word in x for x in lines)
+
+
+def test_misses_with_good_readings_between_are_not_lost_contact(monkeypatch):
+    lines = watched(monkeypatch, GOOD, None, GOOD, None, GOOD, None, GOOD)
+    assert count(lines, "NO CONTACT") == 0 and "may still be running" in lines[-1]
+
+
+def test_a_second_loss_of_contact_is_said_at_once(monkeypatch):
+    lines = watched(monkeypatch, GOOD, None, None, None, GOOD, None, None, None, GOOD)
+    assert count(lines, "NO CONTACT") == 2
+
+
+def test_contact_coming_back_is_shown_also_when_nothing_changed(monkeypatch):
+    lines = watched(monkeypatch, GOOD, None, None, None, GOOD)
+    assert count(lines, "runout sensor") == 2 and "runout sensor" in lines[-2]
+
+
+@pytest.mark.parametrize("misses", [1, 2])
+def test_an_end_right_after_a_miss_does_not_show_the_old_reading_as_current(monkeypatch, misses):
+    lines = watched(monkeypatch, GOOD, *[None] * misses)
+    assert "no contact with the printer now; last seen at" in lines[-1] and "may still be running" not in lines[-1]
+
+
+@pytest.mark.parametrize("key,shown", [("nozzleTemp", "nozzle ? (target"), ("bedTemp0", "plate ? (target")])
+def test_watch_says_when_a_temperature_becomes_unknown_and_known_again(monkeypatch, key, shown):
+    cold = dict(GOOD, nozzleTemp=25, targetNozzleTemp=0)  # nothing else in the line's key changes with it
+    unknown = dict(cold, **{key: ""})
+    lines = watched(monkeypatch, cold, cold, unknown, unknown, cold, cold)
+    said = [x for x in lines if " | runout sensor " in x]
+    assert len(said) == 3 and shown in said[1] and "?" not in said[0] + said[2]

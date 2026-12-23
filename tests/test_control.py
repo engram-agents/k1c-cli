@@ -96,8 +96,8 @@ SENT = ("the stop was sent; the printer says no job is running now. "
 def test_stop_is_sent_in_every_other_state(printer, run, state, who):
     printer.d["state"] = state
     code, out, _ = run("stop", *who)
-    # 2.5 is not a whole number, so it counts as unreadable: no job was seen
-    said = SENT if who[0] == "--emergency" or state == 2.5 else "stop confirmed"
+    # only 7 of these is a job; 2.5 is not a whole number, so it counts as unreadable
+    said = "stop confirmed" if state == 7 and who[0] == "--yes-from" else SENT
     assert code == 0 and said in out and printer.sets == [{"stop": 1}]
 
 
@@ -446,7 +446,8 @@ def test_a_stop_with_a_blank_name_still_reads_first(printer, run):
 
 
 @pytest.mark.parametrize("after", [0, 4])
-@pytest.mark.parametrize("before,who", [(0, WHO[1]), (1, WHO[1]), ("busy", WHO[0])])
+@pytest.mark.parametrize("before,who", [(0, WHO[1]), (1, WHO[1]), ("busy", WHO[0]), (3, WHO[0]), (6, WHO[0]),
+                                        (42, WHO[0])])
 def test_without_a_job_seen_first_a_stop_is_not_called_confirmed(printer, run, before, who, after):
     printer.d["state"], printer.deaf = before, True
     printer.on_set = lambda: printer.d.update(state=after)
@@ -454,7 +455,7 @@ def test_without_a_job_seen_first_a_stop_is_not_called_confirmed(printer, run, b
     assert code == 0 and out.startswith(SENT) and "confirmed" not in out and "nozzle" in out
 
 
-@pytest.mark.parametrize("before", [1, 3, 5, 42])
+@pytest.mark.parametrize("before", [1, 5, 7, 9])
 def test_a_job_seen_first_and_then_gone_is_confirmed(printer, run, before):
     printer.d["state"] = before
     code, out, _ = run("stop", "--yes-from", "Alex")
@@ -607,3 +608,77 @@ def test_there_is_no_heating_command():
     assert "def " in source
     for word in ("nozzleTempControl", "bedTempControl", "gcodeCmd"):
         assert word not in source
+
+
+# --- start and resume want the state, the error code and both temperatures to be clear ---
+
+LOOK = "a person must look at the printer; resume can also be pressed on its screen"
+MAKES_MORE = [("start", 0), ("resume", 5)]
+TEMPERATURES = [("nozzleTemp", "nozzle temperature"), ("bedTemp0", "plate temperature")]
+
+
+def spoil(printer, key, value):
+    if value == "absent":
+        del printer.d[key]
+    else:
+        printer.d[key] = value
+
+
+def refused(printer, run, cmd):
+    code, _, err = run(*argv(cmd, "--yes-from", "Alex"))
+    assert code == 1 and printer.sets == [] and not printer.log.exists()
+    assert (LOOK in err) == (cmd == "resume")
+    return err
+
+
+@pytest.mark.parametrize("value", ["absent", None, "", "x", "nan", True, [25]])
+@pytest.mark.parametrize("key,name", TEMPERATURES)
+@pytest.mark.parametrize("cmd,state", MAKES_MORE)
+def test_without_a_readable_temperature_nothing_is_started_or_resumed(printer, run, cmd, state, key, name, value):
+    printer.d["state"] = state
+    spoil(printer, key, value)
+    assert f"no readable {name}" in refused(printer, run, cmd)
+
+
+@pytest.mark.parametrize("err,word", [("absent", "did not say clearly"), ("boom", "did not say clearly"),
+                                      (7, "reports an error"), ({"errcode": 2564}, "reports an error")])
+def test_resume_is_refused_unless_the_error_code_is_clearly_zero(printer, run, err, word):
+    printer.d["state"] = 5
+    spoil(printer, "err", err)
+    assert word in refused(printer, run, "resume")
+
+
+def test_the_refusal_names_everything_that_is_unclear(printer, run):
+    printer.d.update(state=5, err="boom", nozzleTemp="", bedTemp0=None)
+    err = refused(printer, run, "resume")
+    assert "did not say clearly" in err and "nozzle temperature" in err and "plate temperature" in err
+
+
+@pytest.mark.parametrize("state", ["busy", "missing"])
+def test_resume_with_an_unreadable_state_sends_a_person_to_the_printer(printer, run, state):
+    if state == "missing":
+        printer.stateless = True
+    else:
+        printer.d["state"] = state
+    refused(printer, run, "resume")
+
+
+def test_resume_of_a_job_that_is_not_paused_does_not_send_anybody(printer, run):
+    printer.d["state"] = 1
+    code, _, err = run("resume", "--yes-from", "Alex")
+    assert code == 1 and "nothing to resume" in err and LOOK not in err
+
+
+@pytest.mark.parametrize("cmd,state", MAKES_MORE)
+def test_a_temperature_of_zero_is_readable(printer, run, cmd, state):
+    printer.d.update(state=state, nozzleTemp=0, bedTemp0="0")
+    assert run(*argv(cmd, "--yes-from", "Alex"))[0] == 0
+
+
+@pytest.mark.parametrize("key,value", [("err", "absent"), ("err", "boom"), ("err", {"errcode": 2564}),
+                                       ("nozzleTemp", "absent"), ("bedTemp0", "x")])
+def test_an_error_or_an_unknown_temperature_does_not_hold_back_a_pause(printer, run, key, value):
+    printer.d["state"] = 1
+    spoil(printer, key, value)
+    code, out, _ = run("pause", "--yes-from", "Alex")
+    assert code == 0 and "pause confirmed" in out and printer.sets == [{"pause": 1}]

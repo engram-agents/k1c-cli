@@ -11,7 +11,7 @@ Tested on: K1C, stock firmware 1.3.5.22. Other models and versions are untried.
 Tried once each on a K1C, with this package (2026-12-23): `status`, `files`, `check`,
 `upload` and `snapshot`. An earlier prototype of `watch` followed one short print.
 
-`check`, `watch` and `snapshot` have changed since those runs. The new code is untried on a printer.
+`status`, `check`, `watch` and `snapshot` have changed since those runs. The new code is untried on a printer.
 
 NOT yet tried on a printer: `start`, `pause`, `resume`, `stop`, and this package's `watch`.
 They are tested only against a fake printer. Try them first with a person at the printer.
@@ -102,15 +102,23 @@ Notes:
 
 - `upload` refuses a name that is already on the printer. Names may use letters,
   digits, dot, dash and underscore, and must end in `.gcode`.
-- `start` refuses if the printer is busy, reports an error, or does not say clearly
-  whether it has one. `--self-test` asks the printer to run its self test first.
+- `start` refuses if the printer is busy, reports an error, does not say clearly whether it
+  has one, or sends no readable temperature. `--self-test` asks the printer to run its self
+  test first.
+- A number that the printer did not send, or that cannot be read, is shown as `?`.
+  It is unknown, not zero.
 - "started" and "confirmed" are printed only after the printer's state was read back.
 - Options must be written in full. `--yes` is not accepted for `--yes-from`.
 
 ### Stopping
 
-One rule: what makes the machine do more is refused when anything is unknown.
-What makes it stop goes out.
+One rule: `start` and `resume` make the machine do more. Each is sent only when the read
+before it says clearly all three of these: the right state, error code 0, and a readable nozzle
+and plate temperature. What makes the machine stop goes out.
+
+- The right state is idle, finished or stopped for `start`, and paused for `resume`.
+- If `resume` is refused, a person must look at the printer. Resume can also be pressed on its screen.
+- `pause` looks at the state only. An error or an unknown temperature does not hold back a pause.
 
 - `stop --yes-from WHO` reads the state first, and waits for nothing else. It is refused
   only when the printer is idle, finished or stopped (states 0, 2 and 4). If the state
@@ -121,8 +129,9 @@ What makes it stop goes out.
 - If the connection for the stop fails before anything is sent, it is tried once more.
 - `stop` waits up to 90 seconds to read back "idle" or "stopped". If the printer says the
   job had already finished, the tool says the stop was sent, not "confirmed".
-- "stop confirmed" is said only when the state was read before the stop. After an emergency
-  stop, or when that read gave no state, the tool says the stop was sent and no job is running now.
+- "stop confirmed" is said only when the read before the stop showed a job: printing, paused,
+  cancelling or starting (states 1, 5, 7 and 9). After any other stop, also an emergency stop,
+  the tool says the stop was sent and no job is running now.
 - `stop` only ends a job. It cannot cool a printer that is not printing.
 - `start`, `pause` and `resume` refuse an unknown or missing state.
 
@@ -145,6 +154,8 @@ What makes it stop goes out.
   hard (`SIGKILL` or `SIGQUIT`), `go2rtc` can be left running. End it yourself then.
 - The control address of `go2rtc` is on your own computer only (127.0.0.1). The socket that
   carries the video is on your computer's address in your network.
+- `go2rtc` 1.11.0 also opened UDP sockets on all addresses in a test in an isolated network:
+  one on port 5353 (mDNS) and two on other ports. What they accept was not found out.
 
 ## For AI agents
 

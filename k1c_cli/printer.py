@@ -1,7 +1,8 @@
 """Talk to the printer: read its state, list and upload files, start, pause, resume and stop.
 
-Two rules hold everywhere here. A command is called done only after the printer's state was read back.
-Once something has been sent, every failure is NotConfirmed, never Unreachable.
+Three rules hold everywhere here. A command is called done only after the printer's state was read back.
+Once something has been sent, every failure is NotConfirmed, never Unreachable. And what makes the machine
+do more (start, resume) wants a clear state, error code 0 and readable temperatures; a stop goes out.
 """
 import asyncio
 import http.client
@@ -48,6 +49,8 @@ CONTROLS = {"pause": ((5,), {"pause": 1}), "resume": ((1,), {"pause": 0}), "stop
 NEEDED = {"pause": 1, "resume": 5}
 NOTHING_TO_STOP = (0, 2, 4)
 FINISHED = 2
+TEMPERATURES = (("nozzleTemp", "nozzle temperature"), ("bedTemp0", "plate temperature"))
+LOOK = "a person must look at the printer; resume can also be pressed on its screen"
 
 
 def num(d, key, default=0.0):
@@ -56,6 +59,16 @@ def num(d, key, default=0.0):
     except (TypeError, ValueError, OverflowError):
         return default
     return value if math.isfinite(value) else default
+
+
+def reading(d, key):
+    """A number the printer sent, or None when it sent none that can be read."""
+    return None if isinstance(d.get(key), bool) else num(d, key, None)
+
+
+def shown(d, key, per=1):
+    value = reading(d, key)
+    return "?" if value is None else f"{value / per:.0f}"
 
 
 def state(d):
@@ -84,6 +97,19 @@ def error_text(d):
     return f"not understood: {d['err']}" if "err" in d else "unknown"
 
 
+def unclear(d):
+    """Why nothing may be started or resumed, apart from the state. Empty when all is clear."""
+    found = []
+    if errcode(d) is None:
+        found.append("the printer did not say clearly whether it has an error")
+    elif errcode(d) != 0:
+        found.append("the printer reports an error")
+    missing = [f"no readable {label}" for key, label in TEMPERATURES if reading(d, key) is None]
+    if missing:
+        found.append("the printer sent " + " and ".join(missing))
+    return "; ".join(found)
+
+
 def file_of(d):
     return os.path.basename(str(d.get("printFileName") or ""))
 
@@ -97,10 +123,10 @@ def line(d):
     s = state(d)
     text = state_name(d)
     if s in (1, 5):
-        text += (f" {file_of(d) or '?'}: {num(d, 'printProgress'):.0f}%, layer {num(d, 'layer'):.0f}"
-                 f"/{num(d, 'TotalLayer'):.0f}, about {num(d, 'printLeftTime') / 60:.0f} min left")
-    return text + (f" | nozzle {num(d, 'nozzleTemp'):.0f} (target {num(d, 'targetNozzleTemp'):.0f}) C,"
-                   f" plate {num(d, 'bedTemp0'):.0f} (target {num(d, 'targetBedTemp0'):.0f}) C | error code {error_text(d)}")
+        text += (f" {file_of(d) or '?'}: {shown(d, 'printProgress')}%, layer {shown(d, 'layer')}"
+                 f"/{shown(d, 'TotalLayer')}, about {shown(d, 'printLeftTime', 60)} min left")
+    return text + (f" | nozzle {shown(d, 'nozzleTemp')} (target {shown(d, 'targetNozzleTemp')}) C,"
+                   f" plate {shown(d, 'bedTemp0')} (target {shown(d, 'targetBedTemp0')}) C | error code {error_text(d)}")
 
 
 async def _talk(host, send, until, seconds, sent, d):
@@ -224,10 +250,9 @@ def start(host, name, who, self_test):
     d = read(host)
     if state(d) not in (0, 2, 4):
         raise Refused(f"the printer is busy: {line(d)}")
-    if errcode(d) is None:
-        raise Refused(f"the printer did not say clearly whether it has an error: {line(d)}")
-    if errcode(d) != 0:
-        raise Refused(f"the printer reports an error: {line(d)}")
+    why = unclear(d)
+    if why:
+        raise Refused(f"{why}: {line(d)}")
     try:
         config.write_log("start", who, name)
     except (OSError, ValueError) as e:
@@ -245,11 +270,18 @@ def _log_or_refuse(action, who, detail):
 
 
 def control(host, action, who):
-    """pause or resume: sent in one known state only."""
+    """pause or resume: sent in one known state only. Resume also wants everything else to be clear."""
     done, params = CONTROLS[action]
-    d = read(host)
+    try:
+        d = read(host)
+    except Refused as e:
+        raise Refused(f"{e}; {LOOK}" if action == "resume" else str(e))
     if state(d) != NEEDED[action]:
-        raise Refused(f"nothing to {action}: {line(d)}")
+        look = f"; {LOOK}" if action == "resume" and state(d) is None else ""
+        raise Refused(f"nothing to {action}: {line(d)}{look}")
+    why = unclear(d) if action == "resume" else ""  # an error or an unknown temperature never holds back a pause
+    if why:
+        raise Refused(f"not resumed: {why}: {line(d)}; {LOOK}")
     _log_or_refuse(action, who, d.get("printFileName") or "")
     d = _command(host, action, params, lambda d: state(d) in done)
     return f"{action} confirmed. " + line(d)
@@ -265,7 +297,7 @@ def stop(host, who, warn, emergency=False):
     d, job_seen = {}, False
     if not emergency:
         d = state_before_stop(host)
-        job_seen = state(d) is not None
+        job_seen = state(d) in ACTIVE
         if state(d) in NOTHING_TO_STOP:
             raise Refused(f"nothing to stop: the printer is {state_name(d)}")
         if state(d) is None:
@@ -359,28 +391,29 @@ def watch(host, minutes, say):
     def tell(text):
         say(f"{time.strftime('%H:%M:%S')} {text}")
 
-    def shown(reading):
-        hot = too_hot(reading)
-        return (f"TOO HOT ({hot}) " if hot else "") + line(reading)
+    def described(d):
+        hot = too_hot(d)
+        return (f"TOO HOT ({hot}) " if hot else "") + line(d)
 
     while time.monotonic() < end:
         try:
-            reading = read(host)
+            latest = read(host)
         except (Unreachable, Refused) as e:
             fails += 1
             if fails >= 3 and (told_lost is None or time.monotonic() - told_lost >= NO_CONTACT_REPEAT):
-                before = f"; last seen at {seen_at}: {shown(d)}" if d else ""
+                before = f"; last seen at {seen_at}: {described(d)}" if d else ""
                 tell(f"NO CONTACT with the printer ({e}): I cannot see it now{before}")
                 told_lost, last = time.monotonic(), None  # print the next good reading, changed or not
         else:
-            d, seen_at, fails, told_lost = reading, time.strftime("%H:%M:%S"), 0, None
+            d, seen_at, fails, told_lost = latest, time.strftime("%H:%M:%S"), 0, None
             s = state(d)
             target = num(d, "targetNozzleTemp")
             at_heat = target > 170 and num(d, "nozzleTemp") >= target - 5
-            key = (s, error_text(d), d.get("materialDetector1"), at_heat, too_hot(d), num(d, "layer") > 0)
+            unknown = tuple(reading(d, k) is None for k, _ in TEMPERATURES)
+            key = (s, error_text(d), d.get("materialDetector1"), at_heat, too_hot(d), num(d, "layer") > 0, unknown)
             q = int(num(d, "printProgress") // 25)
             if key != last or (s == 1 and q > quarter):
-                tell(shown(d) + f" | runout sensor {d.get('materialDetector1')}")
+                tell(described(d) + f" | runout sensor {d.get('materialDetector1')}")
                 last, quarter = key, q
             begun = begun or s in ACTIVE
             if idle_since is None and not begun and s in NO_JOB:
@@ -389,15 +422,15 @@ def watch(host, minutes, say):
                 tell(f"JOB ENDED as {STATES.get(s)}. Ask a person whether the part is good.")
                 return 0
             if not begun and s in NO_JOB and time.monotonic() - idle_since >= START_GRACE:
-                tell(f"no job is running: {shown(d)}")
+                tell(f"no job is running: {described(d)}")
                 return 0
         time.sleep(min(WATCH_INTERVAL, max(0.0, end - time.monotonic())))
     if d is None:
         tell("WATCH TIME OVER, never reached the printer")
     elif fails:
-        tell(f"WATCH TIME OVER, no contact with the printer now; last seen at {seen_at}: {shown(d)}")
+        tell(f"WATCH TIME OVER, no contact with the printer now; last seen at {seen_at}: {described(d)}")
     elif not begun and state(d) in NO_JOB:
-        tell(f"WATCH TIME OVER, no job is running: {shown(d)}")
+        tell(f"WATCH TIME OVER, no job is running: {described(d)}")
     else:
-        tell("WATCH TIME OVER, the job may still be running: " + shown(d))
+        tell("WATCH TIME OVER, the job may still be running: " + described(d))
     return 5
