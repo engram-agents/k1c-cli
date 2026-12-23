@@ -31,7 +31,7 @@ from that.
 | 1 | Ask which filament is loaded and which plate is on | Answers |
 | 2 | Slice for this printer, this filament, this plate | |
 | 3 | `k1c check FILE.gcode`: read temperatures, time, grams, layers | |
-| 4 | `k1c status`: idle, finished or stopped, no error, and no `?` for the nozzle or plate temperature | Printer on a table that does not shake. Plate empty and clean, glue if the plate asks for it |
+| 4 | `k1c status`: idle, finished or stopped, no error, no `?` for the nozzle or plate temperature, and no `NO FILAMENT` or `filament ?` | Printer on a table that does not shake. Plate empty and clean, glue if the plate asks for it |
 | 5 | `k1c upload FILE.gcode` (never starts anything) | |
 | 6 | Tell them: what, how long, which temperatures. Ask for the yes | Says yes |
 | 7 | They press start on the screen, or `k1c start NAME --yes-from WHO` | Watches the first layers |
@@ -68,6 +68,7 @@ harness offers for background watching, and act on these:
 | an error code other than 0 | Tell the person the code; look it up in the maker's documentation, do not guess |
 | `pausing` or `paused`, and you did not send it | Ask the person first: they may have paused it on the screen. Do not guess a cause, and do not resume it yourself |
 | `NO FILAMENT` | The printer's sensor sees no filament. Tell the person at once. The print pauses, and the error code can stay 0. They load filament before anyone resumes. No such line does not prove that plastic comes out: only eyes do |
+| `filament ?` | The printer did not say whether it has filament. Ask the person to look |
 | `JOB ENDED` | Ask whether the part is good. This is not proof of a part |
 | `WATCH TIME OVER` | Read the rest of the line. "may still be running": start the watch again. "no contact" or "never reached": you are blind, tell the person now. "no job is running": see the next row |
 | `no job is running` | Stop watching. Run `k1c status`, then ask a person how the print ended |
