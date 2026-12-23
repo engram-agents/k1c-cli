@@ -1,0 +1,255 @@
+"""start, pause, resume, stop, the action log and the exit codes, against a fake printer."""
+import json
+import os
+import sys
+
+import pytest
+
+from k1c_cli import printer as module
+
+ALL_CONTROL = [("start", 0), ("pause", 1), ("resume", 5), ("stop", 1)]
+
+
+def argv(cmd, *extra):
+    return (cmd, "part.gcode", *extra) if cmd == "start" else (cmd, *extra)
+
+
+def rows(path):
+    return [json.loads(x) for x in path.read_text().splitlines()]
+
+
+def test_start_sends_the_listed_path_and_logs_who_said_yes(printer, run):
+    code, out, _ = run("start", "part.gcode", "--yes-from", "Alex")
+    assert code == 0 and "started" in out
+    assert printer.sets == [{"opGcodeFile": "printprt:/store/gcodes/part.gcode", "enableSelfTest": 0}]
+    [row] = rows(printer.log)
+    assert (row["action"], row["yes_from"], row["detail"]) == ("start", "Alex", "part.gcode")
+
+
+def test_self_test_is_passed_on(printer, run):
+    assert run("start", "part.gcode", "--yes-from", "Alex", "--self-test")[0] == 0
+    assert printer.sets[0]["enableSelfTest"] == 1
+
+
+@pytest.mark.parametrize("args", [("start", "part.gcode"), ("start", "part.gcode", "--yes-from"), ("pause",), ("resume",),
+                                  ("stop",), ("stop", "--yes-from", "Alex", "--emergency", "x"), ("heat",), ()])
+def test_usage_errors_exit_2_and_send_nothing(printer, run, args):
+    assert run(*args)[0] == 2
+    assert printer.sets == []
+
+
+@pytest.mark.parametrize("args", [("start", "part.gcode", "--yes-from", " "), ("pause", "--yes-from", ""),
+                                  ("resume", "--yes-from", " "), ("stop", "--yes-from", ""), ("stop", "--emergency", " ")])
+def test_a_blank_name_or_reason_is_refused(printer, run, args):
+    printer.d["state"] = {"pause": 1, "resume": 5, "stop": 1}.get(args[0], 0)
+    code, _, err = run(*args)
+    assert code == 1 and "empty" in err and printer.sets == []
+
+
+def test_start_of_a_file_the_printer_does_not_have(printer, run):
+    code, _, err = run("start", "other.gcode", "--yes-from", "Alex")
+    assert code == 1 and "not on the printer" in err and printer.sets == []
+
+
+@pytest.mark.parametrize("state,err", [(1, 0), (5, 0), (9, 0), (7, 0), (3, 0), (0, 2564)])
+def test_start_refused_when_busy_or_in_error(printer, run, state, err):
+    printer.d.update(state=state, err={"errcode": err})
+    assert run("start", "part.gcode", "--yes-from", "Alex")[0] == 1
+    assert printer.sets == [] and not printer.log.exists()
+
+
+@pytest.mark.parametrize("state", [0, 2, 4])
+def test_start_allowed_when_idle_finished_or_stopped(printer, run, state):
+    printer.d["state"] = state
+    assert run("start", "part.gcode", "--yes-from", "Alex")[0] == 0
+
+
+@pytest.mark.parametrize("cmd,state,sent,end", [
+    ("pause", 1, {"pause": 1}, 5), ("resume", 5, {"pause": 0}, 1), ("stop", 1, {"stop": 1}, 4),
+    ("stop", 5, {"stop": 1}, 4), ("stop", 9, {"stop": 1}, 4)])
+def test_control(printer, run, cmd, state, sent, end):
+    printer.d["state"] = state
+    code, out, _ = run(cmd, "--yes-from", "Alex")
+    assert code == 0 and f"{cmd} confirmed" in out
+    assert printer.sets == [sent] and printer.d["state"] == end
+    assert rows(printer.log)[0]["action"] == cmd
+
+
+@pytest.mark.parametrize("cmd,state", [("pause", 0), ("pause", 5), ("resume", 1), ("stop", 0), ("stop", 2), ("stop", 4)])
+def test_control_refused_in_the_wrong_state(printer, run, cmd, state):
+    printer.d["state"] = state
+    code, _, err = run(cmd, "--yes-from", "Alex")
+    assert code == 1 and f"nothing to {cmd}" in err and printer.sets == []
+
+
+def test_emergency_stop_needs_no_name_but_logs_the_reason(printer, run):
+    printer.d["state"] = 1
+    assert run("stop", "--emergency", "nozzle too hot")[0] == 0
+    assert rows(printer.log)[0]["yes_from"] == "EMERGENCY: nozzle too hot"
+
+
+# --- nothing is called done without reading it back ---
+
+@pytest.mark.parametrize("cmd,state", ALL_CONTROL)
+def test_a_command_the_printer_ignores_is_never_called_done(printer, run, cmd, state):
+    printer.d["state"], printer.deaf = state, True
+    code, out, err = run(*argv(cmd, "--yes-from", "Alex"))
+    assert code == 3 and "WAS SENT" in err and "did not confirm" in err
+    assert "confirmed" not in out and "started" not in out
+
+
+def test_the_wait_for_confirmation_is_the_documented_one():
+    assert module.CONFIRM_SECONDS == {"start": 40, "pause": 60, "resume": 60, "stop": 60}
+
+
+@pytest.mark.parametrize("cmd,state", ALL_CONTROL)
+def test_contact_lost_after_sending_is_3_and_says_it_was_sent(printer, run, cmd, state):
+    printer.d["state"], printer.die_on_set = state, True
+    code, out, err = run(*argv(cmd, "--yes-from", "Alex"))
+    assert code == 3 and "WAS SENT" in err and "contact" in err
+    assert len(printer.sets) == 1 and "confirmed" not in out
+
+
+def test_a_short_loss_of_contact_after_sending_is_retried(printer, run):
+    printer.d["state"], printer.drop_reads = 1, 2
+    code, out, _ = run("pause", "--yes-from", "Alex")
+    assert code == 0 and "pause confirmed" in out and len(printer.sets) == 1
+
+
+def test_no_state_in_the_read_back_is_3(printer, run):
+    printer.d["state"] = 1
+    printer.on_set = lambda: setattr(printer, "stateless", True)
+    code, _, err = run("pause", "--yes-from", "Alex")
+    assert code == 3 and "WAS SENT" in err
+
+
+def test_ctrl_c_while_waiting_for_confirmation_is_3(printer, run, monkeypatch):
+    printer.d["state"] = 1
+    real = module.read
+
+    def read(host):
+        if printer.sets:
+            raise KeyboardInterrupt
+        return real(host)
+
+    monkeypatch.setattr(module, "read", read)
+    code, _, err = run("pause", "--yes-from", "Alex")
+    assert code == 3 and "WAS SENT" in err
+
+
+def test_a_broken_output_after_a_command_is_not_reported_as_unreachable(printer, run, monkeypatch):
+    printer.d["state"] = 1
+
+    class Closed:
+        def write(self, *_):
+            raise BrokenPipeError
+
+        flush = write
+
+    monkeypatch.setattr(sys, "stdout", Closed())
+    assert run("pause", "--yes-from", "Alex")[0] == 0
+
+
+@pytest.mark.parametrize("cmd,state", ALL_CONTROL)
+def test_printer_unreachable_before_sending_is_4(printer, run, monkeypatch, cmd, state):
+    def dead(*a, **k):
+        raise OSError("off")
+
+    monkeypatch.setattr(module.websockets, "connect", dead)
+    code, _, err = run(*argv(cmd, "--yes-from", "Alex"))
+    assert code == 4 and "cannot reach the printer" in err and printer.sets == []
+
+
+@pytest.mark.parametrize("cmd,state,reads", [("start", 0, 2), ("pause", 1, 1)])
+def test_no_connection_for_the_command_itself_is_4(printer, run, monkeypatch, cmd, state, reads):
+    printer.d["state"] = state
+    real, calls = module.websockets.connect, []
+
+    def connect(*a, **k):
+        calls.append(1)
+        if len(calls) > reads:
+            raise OSError("off")
+        return real(*a, **k)
+
+    monkeypatch.setattr(module.websockets, "connect", connect)
+    assert run(*argv(cmd, "--yes-from", "Alex"))[0] == 4
+    assert printer.sets == []
+
+
+def test_a_printer_that_sends_no_state_is_refused(printer, run):
+    printer.stateless = True
+    code, _, err = run("pause", "--yes-from", "Alex")
+    assert code == 1 and "no state" in err and printer.sets == []
+
+
+# --- the action log ---
+
+@pytest.mark.parametrize("cmd,state", ALL_CONTROL)
+def test_the_row_is_written_before_the_command_is_sent(printer, run, cmd, state):
+    printer.d["state"] = state
+    seen = []
+    printer.on_set = lambda: seen.append(printer.log.read_text() if printer.log.exists() else "")
+    assert run(*argv(cmd, "--yes-from", "Alex"))[0] == 0
+    assert json.loads(seen[0])["action"] == cmd
+
+
+@pytest.mark.parametrize("cmd,state", [("start", 0), ("pause", 1), ("resume", 5)])
+def test_no_log_no_command(printer, run, monkeypatch, tmp_path, cmd, state):
+    printer.d["state"] = state
+    monkeypatch.setenv("K1C_LOG", str(tmp_path))  # a folder cannot be appended to
+    code, _, err = run(*argv(cmd, "--yes-from", "Alex"))
+    assert code == 1 and "log" in err and printer.sets == []
+
+
+@pytest.mark.parametrize("who", [("--yes-from", "Alex"), ("--emergency", "smoke")])
+def test_stop_is_sent_even_when_the_log_cannot_be_written(printer, run, monkeypatch, tmp_path, who):
+    printer.d["state"] = 1
+    monkeypatch.setenv("K1C_LOG", str(tmp_path))
+    code, out, err = run("stop", *who)
+    assert code == 0 and "stop confirmed" in out and printer.sets == [{"stop": 1}]
+    assert "WARNING" in err and "log" in err
+
+
+def test_stop_is_sent_when_even_the_warning_cannot_be_printed(printer, run, monkeypatch, tmp_path):
+    printer.d["state"] = 1
+    monkeypatch.setenv("K1C_LOG", str(tmp_path))
+
+    class Full:
+        def write(self, *_):
+            raise OSError(28, "No space left on device")
+
+        flush = write
+
+    monkeypatch.setattr(sys, "stderr", Full())
+    assert run("stop", "--emergency", "smoke")[0] == 0
+    assert printer.sets == [{"stop": 1}]
+
+
+@pytest.mark.parametrize("state_home,expected", [("state", "state/k1c/actions.jsonl"),
+                                                 ("", "userdir/.local/state/k1c/actions.jsonl"),
+                                                 (None, "userdir/.local/state/k1c/actions.jsonl")])
+def test_where_the_log_goes_and_that_the_folder_is_made(printer, run, monkeypatch, tmp_path, state_home, expected):
+    monkeypatch.delenv("K1C_LOG")
+    if state_home is not None:
+        monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / state_home) if state_home else "")
+    assert run("start", "part.gcode", "--yes-from", "Alex")[0] == 0
+    assert rows(tmp_path / expected)[0]["yes_from"] == "Alex"
+
+
+def test_the_log_is_appended_to(printer, run):
+    printer.log.write_text('{"old": 1}\n')
+    assert run("start", "part.gcode", "--yes-from", "Alex")[0] == 0
+    assert len(rows(printer.log)) == 2
+
+
+def test_help_says_the_name_is_a_declaration_only(run):
+    code, out, _ = run("--help")
+    assert code == 0 and "not a security control" in " ".join(out.split())
+
+
+def test_there_is_no_heating_command():
+    folder = os.path.dirname(module.__file__)
+    source = "".join(open(os.path.join(folder, n), encoding="utf-8").read() for n in os.listdir(folder) if n.endswith(".py"))
+    assert "def " in source
+    for word in ("nozzleTempControl", "bedTempControl", "gcodeCmd"):
+        assert word not in source
