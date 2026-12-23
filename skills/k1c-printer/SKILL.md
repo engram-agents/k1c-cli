@@ -62,11 +62,12 @@ harness offers for background watching, and act on these:
 
 | Line | Do |
 |---|---|
+| a temperature shown as `?` | The printer did not say. It is unknown, not cold: treat it as hot, and tell the person if it stays |
 | `NO CONTACT` | You are blind. Tell the person now; the print may well be running. A "last seen" reading is old, not current |
 | `TOO HOT` | Tell the person now, and say which part. No such line is not proof of a safe temperature: it only compares the printer's own numbers with limits |
 | an error code other than 0 | Tell the person the code; look it up in the maker's documentation, do not guess |
 | `JOB ENDED` | Ask whether the part is good. This is not proof of a part |
-| `WATCH TIME OVER` | Start the watch again; the job may still be running |
+| `WATCH TIME OVER` | Read the rest of the line. "may still be running": start the watch again. "no contact" or "never reached": you are blind, tell the person now. "no job is running": see the next row |
 | `no job is running` | Stop watching. Run `k1c status`, then ask a person how the print ended |
 
 `k1c snapshot OUT.jpg` takes one camera picture. Look at it before you say
@@ -76,7 +77,9 @@ picture is not a sign that all is well.
 ## Stopping
 
 - Ordinary stop or pause: a person's yes. Resume needs one too, from somebody who
-  can go to the printer: it sets a hot machine moving again.
+  can go to the printer: it sets a hot machine moving again. `k1c` refuses to resume
+  while the printer reports an error, or does not say. Then a person looks at the
+  printer first, and presses resume on its screen if all is well.
 - **A stop only ends a job. It cannot cool a printer that is hot with no job
   running**, and `k1c` has no command that can. Then a person has to go to it.
 - After a stop, `k1c` says "stop confirmed" only if it had seen a job first. Else it
