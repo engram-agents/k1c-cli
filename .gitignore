@@ -1,0 +1,15 @@
+config.json
+!config.example.json
+*.gcode
+*.3mf
+*.stl
+*.jpg
+*.png
+*.mp4
+actions.jsonl
+__pycache__/
+*.egg-info/
+build/
+dist/
+.venv/
+.pytest_cache/
