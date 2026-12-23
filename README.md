@@ -11,9 +11,12 @@ Tested on: K1C, stock firmware 1.3.5.22. Other models and versions are untried.
 Tried once each on a K1C, with this package (2026-12-23): `status`, `files`, `check`,
 `upload` and `snapshot`. An earlier prototype of `watch` followed one short print.
 
-`status`, `check`, `watch` and `snapshot` have changed since those runs. The new code is untried on a printer.
+`status`, `check`, `watch` and `snapshot` have changed since those runs. `status` in its current form was
+read once on a real K1C and showed the filament field. The new code of `check`, `watch` and `snapshot`
+is untried on a printer.
 
 NOT yet tried on a printer: `start`, `pause`, `resume`, `stop`, and this package's `watch`.
+This tool has never sent `start`, `pause`, `resume` or `stop` to a real printer.
 They are tested only against a fake printer. Try them first with a person at the printer.
 
 The one camera picture was dark and blurry, and the plate could not be seen in it.

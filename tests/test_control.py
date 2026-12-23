@@ -642,7 +642,7 @@ def test_there_is_no_heating_command():
 # --- start and resume want the state, the error code and both temperatures to be clear ---
 
 LOOK = "a person must look at the printer; resume can also be pressed on its screen"
-MAKES_MORE = [("start", 0), ("resume", 5)]
+MAKES_MORE = [("start", 0), ("start", 2), ("start", 4), ("resume", 5)]
 TEMPERATURES = [("nozzleTemp", "nozzle temperature"), ("bedTemp0", "plate temperature")]
 
 
@@ -749,3 +749,20 @@ def test_the_filament_sensor_holds_back_neither_pause_nor_stop(printer, run, cmd
     spoil(printer, "materialDetector1", value)
     code, out, _ = run(cmd, "--yes-from", "Alex")
     assert code == 0 and f"{cmd} confirmed" in out and len(printer.sets) == 1
+
+
+# --- nothing but "nothing to stop" holds back a stop; pausing and resuming are not done ---
+
+@pytest.mark.parametrize("key,value", [("err", {"errcode": 2564}), ("materialDetector1", 1)])
+def test_neither_an_error_nor_missing_filament_holds_back_a_stop(printer, run, key, value):
+    printer.d.update({"state": 1, key: value})
+    code, out, _ = run("stop", "--yes-from", "Alex")
+    assert code == 0 and "stop confirmed" in out and printer.sets == [{"stop": 1}]
+
+
+@pytest.mark.parametrize("cmd,before,between", [("pause", 1, 6), ("resume", 5, 8)])
+def test_a_change_of_state_that_does_not_finish_is_not_confirmed(printer, run, cmd, before, between):
+    printer.d["state"], printer.deaf = before, True
+    printer.on_set = lambda: printer.d.update(state=between)
+    code, out, err = run(cmd, "--yes-from", "Alex")
+    assert code == 3 and "WAS SENT" in err and "confirmed" not in out

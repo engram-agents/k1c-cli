@@ -167,6 +167,14 @@ MUTANTS = {
     "no_filament_never_shown": ("printer", '" | NO FILAMENT"', '""', "test_read.py"),
     "unknown_filament_shown_as_fine": ("printer", '" | filament ?"', '""', "test_read.py"),
     "filament_not_waited_for": ("printer", '"printFileName", "materialDetector1")', '"printFileName")', "test_control.py"),
+    "stop_held_back_by_an_error": ("printer", "if state(d) in NOTHING_TO_STOP:",
+                                   "if state(d) in NOTHING_TO_STOP or errcode(d):", "test_control.py"),
+    "pause_done_while_pausing": ("printer", '"pause": ((5,),', '"pause": ((5, 6),', "test_control.py"),
+    "resume_done_while_resuming": ("printer", '"resume": ((1,),', '"resume": ((1, 8),', "test_control.py"),
+    "start_gate_only_when_idle": (
+        "printer", "    why = unclear(d)\n    if why:\n        raise Refused(f\"{why}: ",
+        "    why = unclear(d) if state(d) == 0 else ''\n    if why:\n        raise Refused(f\"{why}: ",
+        "test_control.py"),
 }
 
 
