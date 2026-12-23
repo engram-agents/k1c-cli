@@ -1,8 +1,10 @@
 """status, files, check, upload and watch, against a fake printer."""
 import http.client
 import json
+import re
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -67,6 +69,39 @@ def test_a_wrong_file_is_refused_by_check_and_upload(printer, run, gcode, text, 
         code, _, err = run(cmd, path)
         assert code == 1 and word in err and "Traceback" not in err
     assert printer.upload.requests == []
+
+
+OK = "START_PRINT EXTRUDER_TEMP=220 BED_TEMP=55\n"
+
+
+@pytest.mark.parametrize("text", [
+    "; START_PRINT EXTRUDER_TEMP=999 BED_TEMP=999\n" + OK, OK + ";START_PRINT EXTRUDER_TEMP=999\n",
+    "START_PRINT EXTRUDER_TEMP=220 BED_TEMP=55 ; EXTRUDER_TEMP=999\n", OK + "START_PRINTER_CHECK\n",
+    "START_PRINT EXTRUDER_TEMP=220.0 BED_TEMP=55.5\n"])
+def test_check_reads_only_commands(run, gcode, text):
+    assert run("check", gcode(text))[0] == 0
+
+
+@pytest.mark.parametrize("text", [
+    OK + "START_PRINT EXTRUDER_TEMP=999 BED_TEMP=55\n", OK + "  start_print extruder_temp=220 bed_temp=999\n",
+    OK + "START_PRINT\n", "; " + OK, "START_PRINT EXTRUDER_TEMP=220 EXTRUDER_TEMP=999 BED_TEMP=55\n",
+    "START_PRINT EXTRUDER_TEMP=2e3 BED_TEMP=55\n", "START_PRINT EXTRUDER_TEMP=300.5 BED_TEMP=55\n",
+    "START_PRINT EXTRUDER_TEMP=220 ; BED_TEMP=55\n"])
+def test_check_looks_at_every_start_print_line(run, gcode, text):
+    code, _, err = run("check", gcode(text))
+    assert code == 1 and "START_PRINT" in err
+
+
+def test_check_reports_the_hottest_line(run, gcode):
+    code, out, _ = run("check", gcode(OK + "START_PRINT EXTRUDER_TEMP=250 BED_TEMP=45\n"))
+    r = json.loads(out)
+    assert code == 0 and (r["nozzle_C"], r["plate_C"]) == ("250", "55")
+
+
+def test_upload_that_the_printer_answers_with_an_error_is_3_even_if_listed(printer, run, gcode):
+    printer.upload.status, printer.upload.list_even_on_error = 500, True
+    code, out, err = run("upload", gcode())
+    assert code == 3 and "HTTP 500" in err and "uploaded" not in out
 
 
 @pytest.mark.parametrize("name", ["absent.gcode", ""])
@@ -171,6 +206,98 @@ def test_watch_without_contact_says_so_and_is_5(printer, run, monkeypatch):
     monkeypatch.setattr(module.websockets, "connect", dead)
     code, out, _ = run("watch", "--minutes", "0.005")
     assert code == 5 and "NO CONTACT" in out and "never reached" in out
+
+
+@pytest.fixture
+def short_waits(monkeypatch):
+    monkeypatch.setattr(module, "START_GRACE", 0.15)
+    monkeypatch.setattr(module, "NO_CONTACT_REPEAT", 0.15)
+
+
+@pytest.mark.parametrize("state,name", [(0, "idle"), (2, "finished"), (3, "failed"), (4, "stopped")])
+def test_watch_says_when_no_job_is_running(printer, run, short_waits, state, name):
+    printer.d["state"] = state
+    began = time.monotonic()
+    code, out, _ = run("watch", "--minutes", "0.05")
+    assert code == 0 and f"no job is running: {name}" in out and "JOB ENDED" not in out
+    assert time.monotonic() - began >= 0.15, "a start just pressed was given no time to show"
+
+
+def test_watch_waits_for_a_start_that_is_slow_to_show(printer, run, short_waits):
+    printer.d["state"] = 2
+    printer.script = [{}, {}, {"state": 1}, {}, {"state": 4}]
+    code, out, _ = run("watch", "--minutes", "0.05")
+    assert code == 0 and "JOB ENDED as stopped" in out and "no job is running" not in out
+
+
+def test_the_wait_for_a_start_is_a_minute():
+    assert module.START_GRACE == 60 and module.NO_CONTACT_REPEAT == 300
+
+
+def test_watch_shorter_than_the_wait_does_not_claim_a_job(printer, run, monkeypatch):
+    monkeypatch.setattr(module, "START_GRACE", 30)
+    printer.d["state"] = 2
+    code, out, _ = run("watch", "--minutes", "0.005")
+    assert code == 5 and "no job is running: finished" in out
+    assert "may still be running" not in out and "JOB ENDED" not in out
+
+
+def test_watch_counts_cancelling_as_a_job(printer, run, short_waits):
+    printer.d["state"] = 7
+    printer.script = [{}, {}, {"state": 4}]
+    code, out, _ = run("watch", "--minutes", "0.02")
+    assert code == 0 and "JOB ENDED as stopped" in out
+
+
+def test_watch_does_not_show_an_old_reading_as_current(printer, run, short_waits):
+    printer.d.update(state=1, printFileName="part.gcode")
+    printer.on_get = lambda n: setattr(printer, "dead", True) if n == 1 else None
+    code, out, _ = run("watch", "--minutes", "0.012")
+    assert code == 5 and "may still be running" not in out
+    last = out.strip().splitlines()[-1]
+    assert "WATCH TIME OVER" in last and "no contact" in last and re.search(r"last seen at \d\d:\d\d:\d\d: printing", last)
+    assert out.count("NO CONTACT") >= 2, "the warning is not repeated"
+
+
+def test_watch_does_not_repeat_no_contact_at_every_try(printer, run, monkeypatch):
+    monkeypatch.setattr(module.websockets, "connect", dead)
+    assert run("watch", "--minutes", "0.005")[1].count("NO CONTACT") == 1
+
+
+def test_watch_speaks_again_when_contact_returns(printer, run, short_waits):
+    printer.d["state"] = 1
+    printer.cut_reads = []
+    printer.on_get = lambda n: printer.cut_reads.extend([None] * 4) if n == 1 else None
+    out = run("watch", "--minutes", "0.01")[1]
+    assert out.index("NO CONTACT") < out.rindex("printing")
+
+
+@pytest.mark.parametrize("reading,part", [
+    ({"nozzleTemp": 240, "targetNozzleTemp": 220}, "nozzle"), ({"nozzleTemp": 311, "targetNozzleTemp": 0}, "nozzle"),
+    ({"bedTemp0": 111, "targetBedTemp0": 0}, "plate"), ({"nozzleTemp": 340, "bedTemp0": 140}, "nozzle and plate")])
+def test_watch_says_too_hot_and_names_the_part(printer, run, reading, part):
+    printer.d.update(state=1, **reading)
+    out = run("watch", "--minutes", "0.005")[1]
+    assert f"TOO HOT ({part})" in out
+
+
+@pytest.mark.parametrize("reading", [{"nozzleTemp": 310, "targetNozzleTemp": 300}, {"bedTemp0": 110},
+                                     {"nozzleTemp": 200, "targetNozzleTemp": 0}])
+def test_watch_does_not_cry_too_hot(printer, run, reading):
+    printer.d.update(state=1, **reading)
+    assert "TOO HOT" not in run("watch", "--minutes", "0.005")[1]
+
+
+def test_watch_reports_a_new_error_code(printer, run):
+    printer.d["state"] = 1
+    printer.script = [{}, {}, {"err": {"errcode": 2564}}]
+    assert "error code 2564" in run("watch", "--minutes", "0.005")[1]
+
+
+def test_watch_reports_a_change_of_the_runout_sensor(printer, run):
+    printer.d["state"] = 1
+    printer.script = [{}, {}, {"materialDetector1": 0}]
+    assert "runout sensor 0" in run("watch", "--minutes", "0.005")[1]
 
 
 def test_watch_runs_90_minutes_unless_told():

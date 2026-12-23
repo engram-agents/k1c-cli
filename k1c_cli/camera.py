@@ -4,6 +4,7 @@ import http.client
 import io
 import json
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -15,6 +16,10 @@ from . import Refused, Unreachable, config
 
 CAMERA_PORT = 8000
 API_WAIT = 5.0
+VERSION_WAIT = 10.0
+KILL_WAIT = 3.0
+# Older go2rtc ignores allow_paths, which would leave its whole API open to other programs on this computer.
+MINIMUM_GO2RTC = (1, 9, 12)
 
 
 def local_address(host):
@@ -70,7 +75,7 @@ def _end(child):
         return
     try:
         child.terminate()
-        child.wait(3)
+        child.wait(KILL_WAIT)
     except subprocess.TimeoutExpired:
         child.kill()
         child.wait()
@@ -78,6 +83,22 @@ def _end(child):
         child.kill()
         child.wait()
         raise
+
+
+def _need_new_go2rtc(program):
+    needed = ".".join(map(str, MINIMUM_GO2RTC))
+    try:
+        # go2rtc prints its version on standard error
+        answer = subprocess.run([program, "-version"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True, errors="replace", timeout=VERSION_WAIT)
+        found = re.search(r"version v?(\d+)\.(\d+)\.(\d+)", answer.stdout) if answer.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired):
+        found = None
+    if not found:
+        raise Refused(f"could not read the version of go2rtc ({program}); version {needed} or newer is needed")
+    version = tuple(map(int, found.groups()))
+    if version < MINIMUM_GO2RTC:
+        raise Refused(f"go2rtc {'.'.join(map(str, version))} is too old; install version {needed} or newer")
 
 
 def _wait_for_api(child, port, log_file):
@@ -156,6 +177,7 @@ def snapshot(host, out, seconds):
         raise Refused("snapshot needs the printer's name or IPv4 address, not an IPv6 one")
     program = config.go2rtc()
     _need_camera_extra()
+    _need_new_go2rtc(program)
     address = local_address(host)
     port = _free_port()
     with _quit_as_interrupt(), tempfile.TemporaryDirectory(prefix="k1c-") as folder:

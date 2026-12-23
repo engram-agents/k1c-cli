@@ -14,6 +14,12 @@ FAKE = r'''
 import json, os, signal, sys, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 signal.alarm(20)  # never outlive a test run for long
+if "-version" in sys.argv:
+    if os.environ.get("FAKE_VERSION") == "hang":
+        time.sleep(20)
+    # the real go2rtc prints its version on standard error
+    print(os.environ.get("FAKE_VERSION", "go2rtc version 1.11.0 (abc) linux/amd64"), file=sys.stderr)
+    sys.exit(int(os.environ.get("FAKE_VERSION_EXIT", "0")))
 config_path = sys.argv[sys.argv.index("-config") + 1]
 config = json.load(open(config_path))
 mode = os.environ.get("FAKE_MODE", "video")
@@ -21,6 +27,8 @@ with open(os.environ["FAKE_RECORD"], "w") as f:
     json.dump({"pid": os.getpid(), "path": config_path, "config": config}, f)
 if mode == "exit":
     sys.exit("fake: cannot start")
+if mode == "stubborn":
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
 if mode == "noapi":
     time.sleep(20)
 
@@ -36,16 +44,16 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(500 if mode == "error" else 200)
         self.send_header("Transfer-Encoding", "chunked")
         self.end_headers()
-        if mode == "video":
+        if mode in ("video", "stubborn"):
             data = open(os.environ["FAKE_VIDEO"], "rb").read()
             for i in range(0, len(data), 1000):
                 self.chunk(data[i:i + 1000])
         if mode == "garbage":
             self.chunk(b"not a video" * 100)
-        if mode not in ("video", "silent"):
+        if mode not in ("video", "silent", "stubborn"):
             self.wfile.write(b"0\r\n\r\n")
         self.wfile.flush()
-        if mode in ("video", "silent"):
+        if mode in ("video", "silent", "stubborn"):
             time.sleep(20)  # a live stream does not end by itself
 
     def log_message(self, *a):
@@ -260,6 +268,60 @@ def test_being_told_to_quit_ends_the_child(go2rtc, run, tmp_path, monkeypatch, n
     signal.signal(number, before)
     assert after == signal.SIG_DFL, "the handler was not put back"
     cleaned_up(go2rtc)
+
+
+def test_a_child_that_ignores_terminate_is_killed(go2rtc, with_video, run, tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_MODE", "stubborn")
+    monkeypatch.setattr(camera, "KILL_WAIT", 0.3)
+    assert run("snapshot", str(tmp_path / "o.jpg"), "--seconds", "0.5")[0] == 0
+    cleaned_up(go2rtc)
+
+
+def test_a_second_signal_does_not_cut_the_cleanup_short(go2rtc, run, tmp_path, monkeypatch):
+    pytest.importorskip("av", reason="the camera extra (av) is not installed")
+    before = signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    real_end = camera._end
+
+    def told_to_quit():
+        assert signal.getsignal(signal.SIGTERM) not in (signal.SIG_DFL, signal.SIG_IGN), "the child would be left running"
+        signal.raise_signal(signal.SIGTERM)
+
+    def end(child):
+        told_to_quit()  # again, while the cleanup runs
+        real_end(child)
+
+    monkeypatch.setattr(camera, "read_stream", lambda port, seconds: told_to_quit())
+    monkeypatch.setattr(camera, "_end", end)
+    try:
+        code = run("snapshot", str(tmp_path / "o.jpg"))[0]
+    except KeyboardInterrupt:
+        code = None
+    finally:
+        signal.signal(signal.SIGTERM, before)
+    assert code == 130
+    cleaned_up(go2rtc)
+
+
+@pytest.mark.parametrize("version", ["1.9.11", "1.9.4", "1.8.99", "0.9.0"])
+def test_an_old_go2rtc_is_refused_by_name(go2rtc, run, tmp_path, monkeypatch, version):
+    monkeypatch.setenv("FAKE_VERSION", f"go2rtc version {version} (abc) linux/amd64")
+    code, _, err = run("snapshot", str(tmp_path / "o.jpg"), "--seconds", "0.5")
+    assert code == 1 and "go2rtc" in err and version in err and "1.9.12" in err and not go2rtc.record.exists()
+
+
+@pytest.mark.parametrize("answer,status", [("", 0), ("something else", 0), ("go2rtc version 1.11.0", 1), ("hang", 0)])
+def test_a_go2rtc_of_unknown_version_is_refused(go2rtc, run, tmp_path, monkeypatch, answer, status):
+    monkeypatch.setenv("FAKE_VERSION", answer)
+    monkeypatch.setenv("FAKE_VERSION_EXIT", str(status))
+    monkeypatch.setattr(camera, "VERSION_WAIT", 0.5)
+    code, _, err = run("snapshot", str(tmp_path / "o.jpg"), "--seconds", "0.5")
+    assert code == 1 and "version" in err and "go2rtc" in err and not go2rtc.record.exists()
+
+
+@pytest.mark.parametrize("version", ["1.9.12", "1.10.0", "2.0.0"])
+def test_a_new_enough_go2rtc_is_used(go2rtc, with_video, run, tmp_path, monkeypatch, version):
+    monkeypatch.setenv("FAKE_VERSION", f"go2rtc version {version}")
+    assert run("snapshot", str(tmp_path / "o.jpg"), "--seconds", "0.5")[0] == 0
 
 
 def test_an_error_while_decoding_ends_the_child(go2rtc, with_video, run, tmp_path, monkeypatch):

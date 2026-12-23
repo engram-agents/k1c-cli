@@ -31,9 +31,16 @@ def positive(text):
     return value
 
 
+class _Parser(argparse.ArgumentParser):
+    """No option is guessed from its first letters, here or in any command."""
+
+    def __init__(self, *args, **kwargs):
+        kwargs.setdefault("allow_abbrev", False)
+        super().__init__(*args, **kwargs)
+
+
 def parser():
-    a = argparse.ArgumentParser(prog="k1c", description=DESCRIPTION, epilog=EPILOG,
-                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    a = _Parser(prog="k1c", description=DESCRIPTION, epilog=EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
     a.add_argument("--host", help="the printer's name or address")
     s = a.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
     s.add_parser("status", help="what the printer is doing now").add_argument("--json", action="store_true")
@@ -53,7 +60,7 @@ def parser():
         s.add_parser(command, help=f"{command} the job").add_argument("--yes-from", required=True, metavar="WHO", help=YES)
     g = s.add_parser("stop", help="stop the job").add_mutually_exclusive_group(required=True)
     g.add_argument("--yes-from", metavar="WHO", help=YES)
-    g.add_argument("--emergency", metavar="REASON", help="stop without a yes; the reason is logged")
+    g.add_argument("--emergency", metavar="REASON", help="stop at once, with no yes and no read first; the reason is logged")
     return a
 
 
@@ -76,15 +83,20 @@ def warn(text):
     say(text, sys.stderr)
 
 
+def outcome(text):
+    """Print what happened to something that was sent. Ctrl-C here must not turn into "interrupted"."""
+    with contextlib.suppress(KeyboardInterrupt):
+        say(text)
+
+
 def run(o):
     if o.cmd == "check":
         say(json.dumps(gcode.check(o.file)[0], indent=1))
         return 0
     host = config.host(o.host)
-    for key in ("yes_from", "emergency"):
-        value = getattr(o, key, None)
-        if value is not None and not value.strip():
-            raise Refused("a name (or an emergency reason) must not be empty")
+    who = getattr(o, "yes_from", None)
+    if who is not None and not who.strip():
+        raise Refused("the name after --yes-from must not be empty")
     if o.cmd == "status":
         d = printer.read(host)
         say(json.dumps(d, indent=1) if o.json else printer.line(d))
@@ -92,16 +104,22 @@ def run(o):
         for name, f in sorted(printer.files(host).items()):
             say(f"{name} {f.get('file_size')} bytes, {f.get('timeCost')} s")
     elif o.cmd == "upload":
-        say(printer.upload(host, o.file))
+        outcome(printer.upload(host, o.file))
     elif o.cmd == "watch":
         return printer.watch(host, o.minutes, say)
     elif o.cmd == "snapshot":
         say(camera.snapshot(host, o.out, o.seconds))
     elif o.cmd == "start":
-        say(printer.start(host, o.name, o.yes_from, o.self_test))
+        outcome(printer.start(host, o.name, o.yes_from, o.self_test))
+    elif o.cmd != "stop":
+        outcome(printer.control(host, o.cmd, o.yes_from))
+    elif o.emergency is None:
+        outcome(printer.stop(host, o.yes_from, warn))
     else:
-        who = o.yes_from if o.yes_from is not None else "EMERGENCY: " + o.emergency
-        say(printer.control(host, o.cmd, who, warn))
+        reason = o.emergency.strip()
+        if not reason:
+            warn("k1c: WARNING: no reason was given for the emergency stop; sending it anyway")
+        outcome(printer.stop(host, "EMERGENCY: " + (reason or "no reason given"), warn, emergency=True))
     return 0
 
 
@@ -113,7 +131,8 @@ def main(argv=None):
         warn(f"k1c: {e}")
         return 1
     except NotConfirmed as e:
-        warn(f"k1c: {e}")
+        with contextlib.suppress(KeyboardInterrupt):
+            warn(f"k1c: {e}")
         return 3
     except Unreachable as e:
         warn(f"k1c: cannot reach the printer ({e}). Is it switched on?")

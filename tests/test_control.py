@@ -2,6 +2,7 @@
 import json
 import os
 import sys
+import time
 
 import pytest
 
@@ -40,7 +41,7 @@ def test_usage_errors_exit_2_and_send_nothing(printer, run, args):
 
 
 @pytest.mark.parametrize("args", [("start", "part.gcode", "--yes-from", " "), ("pause", "--yes-from", ""),
-                                  ("resume", "--yes-from", " "), ("stop", "--yes-from", ""), ("stop", "--emergency", " ")])
+                                  ("resume", "--yes-from", " "), ("stop", "--yes-from", "")])
 def test_a_blank_name_or_reason_is_refused(printer, run, args):
     printer.d["state"] = {"pause": 1, "resume": 5, "stop": 1}.get(args[0], 0)
     code, _, err = run(*args)
@@ -96,15 +97,14 @@ def test_stop_is_sent_in_every_other_state(printer, run, state, who):
     assert code == 0 and "stop confirmed" in out and printer.sets == [{"stop": 1}]
 
 
-@pytest.mark.parametrize("who", WHO)
 @pytest.mark.parametrize("state", ["missing", "busy", None, False, "nan", [1]])
-def test_stop_is_sent_with_a_warning_when_the_state_is_unreadable(printer, run, state, who):
+def test_stop_is_sent_with_a_warning_when_the_state_is_unreadable(printer, run, state):
     if state == "missing":
         printer.stateless = True
         printer.on_set = lambda: setattr(printer, "stateless", False)
     else:
         printer.d["state"] = state
-    code, out, err = run("stop", *who)
+    code, out, err = run("stop", "--yes-from", "Alex")
     assert code == 0 and "stop confirmed" in out and printer.sets == [{"stop": 1}]
     assert "WARNING" in err and "state was unreadable" in err
 
@@ -133,8 +133,9 @@ def test_stop_is_confirmed_only_by_reading_0_or_4(printer, run, after):
 @pytest.mark.parametrize("state", [0, 2, 4, "2"])
 def test_nothing_to_stop(printer, run, state):
     printer.d["state"] = state
-    code, _, err = run("stop", "--emergency", "nozzle far too hot")
+    code, _, err = run("stop", "--yes-from", "Alex")
     assert code == 1 and "nothing to stop" in err and printer.sets == []
+    assert "nozzle" not in err and "error code" not in err, "only the state was waited for"
 
 
 def test_stop_logs_an_empty_detail_when_the_file_name_is_missing(printer, run):
@@ -172,7 +173,7 @@ def test_a_command_the_printer_ignores_is_never_called_done(printer, run, cmd, s
 
 
 def test_the_wait_for_confirmation_is_the_documented_one():
-    assert module.CONFIRM_SECONDS == {"start": 40, "pause": 60, "resume": 60, "stop": 60}
+    assert module.CONFIRM_SECONDS == {"start": 40, "pause": 60, "resume": 60, "stop": 90}
 
 
 @pytest.mark.parametrize("cmd,state", ALL_CONTROL)
@@ -318,6 +319,217 @@ def test_the_log_is_appended_to(printer, run):
 def test_help_says_the_name_is_a_declaration_only(run):
     code, out, _ = run("--help")
     assert code == 0 and "not a security control" in " ".join(out.split())
+
+
+# --- a stop goes out whatever goes wrong with the read before it ---
+
+@pytest.mark.parametrize("cut", [
+    [None], [{"nozzleTemp": "25.0"}], [{"state": 1}], [{"state": "busy"}]], ids=["nothing", "no-state", "state-1", "bad-state"])
+def test_stop_goes_out_when_the_read_is_cut_off(printer, run, cut):
+    printer.d["state"], printer.cut_reads = 1, list(cut)
+    code, out, err = run("stop", "--yes-from", "Alex")
+    assert code == 0 and "stop confirmed" in out and printer.sets == [{"stop": 1}]
+    assert ("state was unreadable" in err) == (cut != [{"state": 1}])
+
+
+def test_a_state_that_arrived_before_contact_broke_counts(printer, run):
+    printer.cut_reads = [{"state": 0}]
+    code, _, err = run("stop", "--yes-from", "Alex")
+    assert code == 1 and "nothing to stop" in err and printer.sets == []
+
+
+@pytest.mark.parametrize("error", [OSError("off"), RuntimeError("anything")])
+def test_stop_goes_out_when_the_read_fails_in_any_way(printer, run, monkeypatch, error):
+    printer.d["state"] = 1
+    real, calls = module.websockets.connect, []
+
+    def connect(*a, **k):
+        calls.append(1)
+        if len(calls) == 1:
+            raise error
+        return real(*a, **k)
+
+    monkeypatch.setattr(module.websockets, "connect", connect)
+    try:
+        code, out, err = run("stop", "--yes-from", "Alex")
+    except RuntimeError:
+        code, err = "crashed", ""
+    assert code == 0 and printer.sets == [{"stop": 1}] and "state was unreadable" in err
+
+
+def test_stop_waits_for_the_state_and_nothing_else(printer, run, monkeypatch):
+    monkeypatch.setattr(module, "READ_SECONDS", 3.0)
+    printer.d["state"] = 1
+    full = dict(printer.d)
+    for key in ("err", "nozzleTemp", "bedTemp0", "printFileName"):
+        del printer.d[key]
+    took = []
+    printer.on_set = lambda: (took.append(time.monotonic() - began), printer.d.update({**full, "state": 1}))
+    began = time.monotonic()
+    assert run("stop", "--yes-from", "Alex")[0] == 0
+    assert took[0] < 2, "the stop waited for fields it does not need"
+
+
+def test_emergency_stop_does_not_read_first(printer, run):
+    printer.d["state"] = 1
+    before = []
+    printer.on_set = lambda: before.append(list(printer.gets))
+    code, out, err = run("stop", "--emergency", "nozzle far too hot")
+    assert code == 0 and "stop confirmed" in out and before == [[]] and "WARNING" not in err
+
+
+@pytest.mark.parametrize("state", [0, 4])
+def test_emergency_stop_is_sent_even_when_nothing_seems_to_run(printer, run, state):
+    printer.d["state"], printer.deaf = state, True
+    assert run("stop", "--emergency", "nozzle far too hot")[0] == 0
+    assert printer.sets == [{"stop": 1}]
+
+
+@pytest.mark.parametrize("reason", ["", "  "])
+def test_a_blank_emergency_reason_warns_and_still_stops(printer, run, reason):
+    printer.d["state"] = 1
+    code, _, err = run("stop", "--emergency", reason)
+    assert code == 0 and printer.sets == [{"stop": 1}] and "WARNING" in err and "no reason" in err
+    assert rows(printer.log)[0]["yes_from"] == "EMERGENCY: no reason given"
+
+
+@pytest.mark.parametrize("who", WHO)
+def test_a_stop_that_finds_the_job_finished_is_not_called_confirmed(printer, run, who):
+    printer.d["state"], printer.deaf = 1, True
+    printer.on_set = lambda: printer.d.update(state=2)
+    code, out, _ = run("stop", *who)
+    assert code == 0 and "the stop was sent" in out and "already finished" in out and "confirmed" not in out
+
+
+def fail_connections(monkeypatch, which):
+    real, calls = module.websockets.connect, []
+
+    def connect(*a, **k):
+        calls.append(1)
+        if which(len(calls)):
+            raise OSError("off")
+        return real(*a, **k)
+
+    monkeypatch.setattr(module.websockets, "connect", connect)
+    return calls
+
+
+@pytest.mark.parametrize("who,failing", [(WHO[0], 2), (WHO[1], 1)])
+def test_the_send_of_a_stop_is_tried_once_more(printer, run, monkeypatch, who, failing):
+    printer.d["state"] = 1
+    fail_connections(monkeypatch, lambda n: n == failing)
+    code, out, _ = run("stop", *who)
+    assert code == 0 and "stop confirmed" in out and printer.sets == [{"stop": 1}]
+
+
+@pytest.mark.parametrize("who,connections", [(WHO[0], 3), (WHO[1], 2)])
+def test_two_failed_sends_are_4(printer, run, monkeypatch, who, connections):
+    calls = fail_connections(monkeypatch, lambda n: True)
+    code, _, err = run("stop", *who)
+    assert code == 4 and "cannot reach" in err and len(calls) == connections and printer.sets == []
+
+
+@pytest.mark.parametrize("cmd,state,reads", [("pause", 1, 1), ("resume", 5, 1)])
+def test_other_commands_are_not_sent_twice(printer, run, monkeypatch, cmd, state, reads):
+    printer.d["state"] = state
+    calls = fail_connections(monkeypatch, lambda n: n > reads)
+    assert run(cmd, "--yes-from", "Alex")[0] == 4 and len(calls) == reads + 1
+
+
+@pytest.mark.parametrize("cmd,state", ALL_CONTROL)
+def test_a_send_that_fails_half_way_counts_as_sent(printer, run, monkeypatch, cmd, state):
+    printer.d["state"], printer.deaf = state, True
+    real = module.websockets.connect
+
+    class Half:
+        def __init__(self, *a, **k):
+            self.inner = real(*a, **k)
+
+        async def __aenter__(self):
+            socket = await self.inner.__aenter__()
+            send = socket.send
+
+            async def half(message):
+                await send(message)
+                if '"set"' in message:
+                    raise OSError("broke while sending")
+
+            socket.send = half
+            return socket
+
+        async def __aexit__(self, *a):
+            return await self.inner.__aexit__(*a)
+
+    monkeypatch.setattr(module.websockets, "connect", Half)
+    code, _, err = run(*argv(cmd, "--yes-from", "Alex"))
+    assert code == 3 and "WAS SENT" in err
+
+
+# --- start wants a clear "no error" ---
+
+@pytest.mark.parametrize("err", ["absent", None, "", "none", {}, {"key": 1}, {"errcode": None}, {"errcode": "x"},
+                                 [0], False, {"errcode": False}, 1.5, 2564, {"errcode": "2564"}])
+def test_start_is_refused_unless_the_error_code_is_clearly_zero(printer, run, err):
+    if err == "absent":
+        del printer.d["err"]
+    else:
+        printer.d["err"] = err
+    code, _, said = run("start", "part.gcode", "--yes-from", "Alex")
+    assert code == 1 and "error" in said and printer.sets == []
+
+
+@pytest.mark.parametrize("err", [0, "0", {"errcode": 0, "key": 0}])
+def test_start_accepts_a_clear_zero(printer, run, err):
+    printer.d["err"] = err
+    assert run("start", "part.gcode", "--yes-from", "Alex")[0] == 0
+
+
+def test_start_is_not_confirmed_for_another_file(printer, run):
+    printer.after_start = "other.gcode"
+    code, out, err = run("start", "part.gcode", "--yes-from", "Alex")
+    assert code == 3 and "WAS SENT" in err and "started" not in out
+
+
+# --- after a send, Ctrl-C never turns the exit code into "interrupted" ---
+
+@pytest.mark.parametrize("args,state,text,expected", [
+    (("start", "part.gcode", "--yes-from", "Alex"), 0, "started", 0),
+    (("pause", "--yes-from", "Alex"), 1, "pause confirmed", 0),
+    (("stop", "--emergency", "nozzle far too hot"), 1, "stop confirmed", 0),
+    (("upload", "GCODE"), 0, "uploaded", 0),
+    (("pause", "--yes-from", "Alex"), 1, "WAS SENT", 3)])
+def test_ctrl_c_while_the_result_prints(printer, run, gcode, monkeypatch, args, state, text, expected):
+    from k1c_cli import cli
+
+    real = cli.say
+
+    def say(message, stream=None):
+        if text in message:
+            raise KeyboardInterrupt
+        real(message, stream)
+
+    monkeypatch.setattr(cli, "say", say)
+    printer.d["state"], printer.deaf = state, expected == 3
+    try:
+        code = run(*[gcode() if a == "GCODE" else a for a in args])[0]
+    except KeyboardInterrupt:
+        code = "escaped"  # as an assertion: an escaping interrupt would stop the whole test run
+    assert code == expected
+
+
+@pytest.mark.parametrize("args", [("pause", "--yes", "Alex"), ("stop", "--emerg", "x"), ("watch", "--min", "1"),
+                                  ("status", "--js"), ("start", "part.gcode", "--yes-from", "Alex", "--self")])
+def test_options_are_not_guessed_from_a_prefix(printer, run, args):
+    assert run(*args)[0] == 2 and printer.sets == []
+
+
+def test_no_parser_accepts_abbreviations(run):
+    from k1c_cli.cli import parser
+
+    top = parser()
+    [commands] = [a for a in top._actions if isinstance(a.choices, dict)]
+    assert [p.prog for p in (top, *commands.choices.values()) if p.allow_abbrev] == []
+    assert run("--hos", "192.0.2.1", "status")[0] == 2
 
 
 def test_there_is_no_heating_command():

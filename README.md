@@ -11,6 +11,8 @@ Tested on: K1C, stock firmware 1.3.5.22. Other models and versions are untried.
 Tried once each on a K1C, with this package (2026-12-23): `status`, `files`, `check`,
 `upload` and `snapshot`. An earlier prototype of `watch` followed one short print.
 
+`check`, `watch` and `snapshot` have changed since those runs. The new code is untried on a printer.
+
 NOT yet tried on a printer: `start`, `pause`, `resume`, `stop`, and this package's `watch`.
 They are tested only against a fake printer. Try them first with a person at the printer.
 
@@ -26,8 +28,9 @@ Look at your own picture before you rely on it.
   Keep it on a network you trust. Do not open it to the internet.
 - `--yes-from` is a declaration written to a log. It is not a security control.
   The tool cannot check that the person said yes.
-- `check` looks only at the two temperatures on the `START_PRINT` line
-  (nozzle up to 300 C, plate up to 100 C). It does not check the other lines of the file.
+- `check` looks only at the temperatures on the `START_PRINT` lines
+  (nozzle up to 300 C, plate up to 100 C). Every such line is checked. A commented line
+  does not count. It does not check the other lines of the file.
 - There is no heating command and no way to send a raw command.
 - A stop command is not a fire alarm and not an off switch. With smoke, a smell or
   anything burning, people leave first and call for help.
@@ -43,6 +46,8 @@ pip install '.[camera]'    # also snapshot
 
 `snapshot` also needs the [go2rtc](https://github.com/AlexxIT/go2rtc) program.
 Put it on your `PATH`, or name it in the config file.
+You need `go2rtc` 1.9.12 or newer. `snapshot` asks it for its version and refuses an older one,
+because older versions would let other programs on your computer use it while it runs.
 
 ## Config
 
@@ -68,6 +73,7 @@ A host is a name, an IPv4 address or an IPv6 address, with no port.
 ## The action log
 
 `start`, `pause`, `resume` and `stop` write one line to a log before they send anything.
+An emergency stop without a reason is logged as "no reason given".
 It records the time, your user name, the action, who said yes, and the file.
 
 The log is `$K1C_LOG`. If that is not set, it is `$XDG_STATE_HOME/k1c/actions.jsonl`,
@@ -95,17 +101,46 @@ Notes:
 
 - `upload` refuses a name that is already on the printer. Names may use letters,
   digits, dot, dash and underscore, and must end in `.gcode`.
-- `start` refuses if the printer is busy or reports an error. `--self-test` asks
-  the printer to run its self test first.
-- `stop` is refused only when the printer is idle, finished or stopped (states 0, 2
-  and 4). In every other state it is sent, also when the code is unknown. If the
-  printer answers but its state cannot be read, it is sent with a warning.
-  `start`, `pause` and `resume` refuse an unknown or missing state.
+- `start` refuses if the printer is busy, reports an error, or does not say clearly
+  whether it has one. `--self-test` asks the printer to run its self test first.
 - "started" and "confirmed" are printed only after the printer's state was read back.
+- Options must be written in full. `--yes` is not accepted for `--yes-from`.
+
+### Stopping
+
+One rule: what makes the machine do more is refused when anything is unknown.
+What makes it stop goes out.
+
+- `stop --yes-from WHO` reads the state first, and waits for nothing else. It is refused
+  only when the printer is idle, finished or stopped (states 0, 2 and 4). If the state
+  cannot be read, for any reason, the stop is sent with a warning.
+- `stop --emergency "REASON"` reads nothing first. It is sent at once, also to a printer
+  that is not printing. A missing reason gives a warning, and the stop is still sent.
+- If the connection for the stop fails before anything is sent, it is tried once more.
+- `stop` waits up to 90 seconds to read back "idle" or "stopped". If the printer says the
+  job had already finished, the tool says the stop was sent, not "confirmed".
+- `stop` only ends a job. It cannot cool a printer that is not printing.
+- `start`, `pause` and `resume` refuse an unknown or missing state.
+
+### Watching
+
 - `watch` runs for 90 minutes unless you give `--minutes`.
+- If no job is running (idle, finished, failed or stopped), it keeps reading for 60 seconds,
+  because a start just pressed on the screen takes a moment. Then it says so and ends.
+- `TOO HOT` names the nozzle or the plate. It appears when the nozzle is more than 15 C
+  above its target (targets above 170 C), or above 310 C whatever the target is, or when
+  the plate is above 110 C.
+- `NO CONTACT` is repeated about every 5 minutes. An old reading is then shown only as
+  "last seen at" with its time.
+
+### Camera
+
 - `snapshot` reads video for about 14 seconds (`--seconds`) and keeps the last frame.
-  It never overwrites a file. It starts `go2rtc` with a temporary config and ends it
-  again. It needs IPv4.
+  It never overwrites a file. It needs IPv4.
+- It starts `go2rtc` with a temporary config and ends it again. If `k1c` itself is killed
+  hard (`SIGKILL` or `SIGQUIT`), `go2rtc` can be left running. End it yourself then.
+- The control address of `go2rtc` is on your own computer only (127.0.0.1). The socket that
+  carries the video is on your computer's address in your network.
 
 ## For AI agents
 
@@ -132,13 +167,13 @@ The captures are those of `ha_creality_ws` (below), from a K1C on firmware 1.3.5
 
 | Code | Meaning |
 |---|---|
-| 0 | Done |
+| 0 | Done. For `watch`: the job ended, or no job was running |
 | 1 | Refused. No command or file was sent |
 | 2 | Wrong usage |
 | 3 | Sent, but NOT confirmed. Look at the printer |
 | 4 | Printer unreachable. No command or file was sent |
 | 5 | `watch` ran out of time before the job ended |
-| 130 | Interrupted with Ctrl-C (after a send, you get 3 instead) |
+| 130 | Interrupted with Ctrl-C before anything was sent. After a send you get 3 or 0 |
 
 ## Tests
 

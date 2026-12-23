@@ -22,16 +22,22 @@ HTTP_PORT = 80
 READ_SECONDS = 8
 LIST_SECONDS = 12
 SEND_LINGER = 1.5
-CONFIRM_SECONDS = {"start": 40, "pause": 60, "resume": 60, "stop": 60}
+CONFIRM_SECONDS = {"start": 40, "pause": 60, "resume": 60, "stop": 90}  # a cancel during self-test can take 45 s
 CONFIRM_POLL = 2
 HTTP_TIMEOUT = 120
 UPLOAD_POLLS = 5
 UPLOAD_POLL = 2
 WATCH_INTERVAL = 5
+START_GRACE = 60          # watch: a start just pressed on the screen may take this long to show
+NO_CONTACT_REPEAT = 300   # watch: how often the lost contact is said again
+NOZZLE_ALARM_C = gcode.MAX_NOZZLE_C + 10
+PLATE_ALARM_C = gcode.MAX_PLATE_C + 10
 
 # 0,1,2,4,5 were read on a K1C or in captures from one on firmware 1.3.5.22; 7 and 9 only in those captures.
 STATES = {0: "idle", 1: "printing", 2: "finished", 3: "failed", 4: "stopped", 5: "paused", 7: "cancelling", 9: "starting"}
 ENDED = (2, 3, 4)
+ACTIVE = (1, 5, 7, 9)     # printing, paused, cancelling, starting: there is a job
+NO_JOB = (0, 2, 3, 4)
 NEED = ("state", "err", "nozzleTemp", "bedTemp0", "printFileName")
 CONTACT = (OSError, asyncio.TimeoutError, UnicodeError, http.client.HTTPException, WebSocketException)
 
@@ -41,6 +47,7 @@ CONTROLS = {"pause": ((5,), {"pause": 1}), "resume": ((1,), {"pause": 0}), "stop
 # because a state this tool does not know must never stand in the way of stopping.
 NEEDED = {"pause": 1, "resume": 5}
 NOTHING_TO_STOP = (0, 2, 4)
+FINISHED = 2
 
 
 def num(d, key, default=0.0):
@@ -53,32 +60,52 @@ def num(d, key, default=0.0):
 
 def state(d):
     """The state code, or None when there is none or it is not a whole number."""
-    value = None if isinstance(d.get("state"), bool) else num(d, "state", None)
-    return int(value) if value is not None and value.is_integer() else None
+    return whole(d.get("state"))
+
+
+def whole(value):
+    """A whole number (also written as text), or None."""
+    if isinstance(value, bool):
+        return None
+    number = num({"value": value}, "value", None)
+    return int(number) if number is not None and number.is_integer() else None
 
 
 def errcode(d):
+    """The error code, or None when the printer did not say clearly."""
     e = d.get("err")
-    return e.get("errcode", 0) if isinstance(e, dict) else (e or 0)
+    return whole(e.get("errcode") if isinstance(e, dict) else e)
+
+
+def error_text(d):
+    code = errcode(d)
+    if code is not None:
+        return str(code)
+    return f"not understood: {d['err']}" if "err" in d else "unknown"
 
 
 def file_of(d):
     return os.path.basename(str(d.get("printFileName") or ""))
 
 
+def state_name(d):
+    s = state(d)
+    return "state unreadable" if s is None else STATES.get(s, f"state {s}")
+
+
 def line(d):
     s = state(d)
-    text = "state unreadable" if s is None else STATES.get(s, f"state {s}")
+    text = state_name(d)
     if s in (1, 5):
         text += (f" {file_of(d) or '?'}: {num(d, 'printProgress'):.0f}%, layer {num(d, 'layer'):.0f}"
                  f"/{num(d, 'TotalLayer'):.0f}, about {num(d, 'printLeftTime') / 60:.0f} min left")
     return text + (f" | nozzle {num(d, 'nozzleTemp'):.0f} (target {num(d, 'targetNozzleTemp'):.0f}) C,"
-                   f" plate {num(d, 'bedTemp0'):.0f} (target {num(d, 'targetBedTemp0'):.0f}) C | error code {errcode(d)}")
+                   f" plate {num(d, 'bedTemp0'):.0f} (target {num(d, 'targetBedTemp0'):.0f}) C | error code {error_text(d)}")
 
 
-async def _talk(host, send, until, seconds, sent):
-    """Send messages, merge every JSON reply, return once until(merged) is true or time is up."""
-    d, end = {}, time.monotonic() + seconds
+async def _talk(host, send, until, seconds, sent, d):
+    """Send messages, merge every JSON reply into d, stop once until(d) is true or time is up."""
+    end = time.monotonic() + seconds
     address = f"[{host}]" if ":" in host else host
     async with websockets.connect(f"ws://{address}:{WS_PORT}", open_timeout=6, close_timeout=1, max_size=None,
                                   proxy=None) as w:
@@ -101,23 +128,23 @@ async def _talk(host, send, until, seconds, sent):
                 continue
             if isinstance(reply, dict) and reply.get("ModeCode") != "heart_beat":
                 d.update(reply)
-    return d
 
 
-def talk(host, send, until, seconds, sent=None):
+def talk(host, send, until, seconds, sent=None, into=None):
+    """Return what the printer replied. With `into`, the replies are also kept there when contact breaks."""
+    d = {} if into is None else into
     try:
-        return asyncio.run(_talk(host, send, until, seconds, sent))
+        asyncio.run(_talk(host, send, until, seconds, sent, d))
+        return d
     except CONTACT as e:
         raise Unreachable(f"{type(e).__name__}: {e}") from e
 
 
-def poll(host):
-    """What the printer says about itself, which may be incomplete."""
-    return talk(host, [{"method": "get", "params": {"ReqPrinterPara": 1}}], lambda d: all(k in d for k in NEED), READ_SECONDS)
+ASK_STATE = [{"method": "get", "params": {"ReqPrinterPara": 1}}]
 
 
 def read(host):
-    d = poll(host)
+    d = talk(host, ASK_STATE, lambda d: all(k in d for k in NEED), READ_SECONDS)
     if "state" not in d:
         raise Refused("the printer answered, but sent no state")
     return d
@@ -131,17 +158,36 @@ def files(host):
     return {f["name"]: f for f in listed if isinstance(f, dict) and isinstance(f.get("name"), str)}
 
 
+def state_before_stop(host):
+    """Whatever arrives up to the state. Nothing that goes wrong here may keep a stop from being sent."""
+    d = {}
+    try:
+        talk(host, ASK_STATE, lambda d: "state" in d, READ_SECONDS, into=d)
+    except Exception:
+        pass
+    return d
+
+
+def _send(host, params, sent, tries):
+    """Send a set command. A connection that fails with nothing sent is tried `tries` times."""
+    for left in reversed(range(tries)):
+        try:
+            talk(host, [{"method": "set", "params": params}], lambda d: False, SEND_LINGER, sent)
+            return
+        except Unreachable:
+            if sent:
+                return  # it may have arrived: only reading the state back can tell
+            if not left:
+                raise
+
+
 def _command(host, action, params, reached):
     """Send one set command, then read the state back until reached(state)."""
     sent = []
     seconds = CONFIRM_SECONDS[action]
     was_sent = f"the {action} command WAS SENT"
     try:
-        try:
-            talk(host, [{"method": "set", "params": params}], lambda d: False, SEND_LINGER, sent)
-        except Unreachable:
-            if not sent:
-                raise
+        _send(host, params, sent, 2 if action == "stop" else 1)
         end = time.monotonic() + seconds
         while True:
             lost = False
@@ -175,7 +221,9 @@ def start(host, name, who, self_test):
     d = read(host)
     if state(d) not in (0, 2, 4):
         raise Refused(f"the printer is busy: {line(d)}")
-    if errcode(d):
+    if errcode(d) is None:
+        raise Refused(f"the printer did not say clearly whether it has an error: {line(d)}")
+    if errcode(d) != 0:
         raise Refused(f"the printer reports an error: {line(d)}")
     try:
         config.write_log("start", who, name)
@@ -186,27 +234,46 @@ def start(host, name, who, self_test):
     return "started. A person must watch the first layers. " + line(d)
 
 
-def control(host, action, who, warn):
-    """pause, resume or stop. A stop goes out even when the log cannot be written."""
-    done, params = CONTROLS[action]
-    if action == "stop":
-        d = poll(host)
-        if state(d) in NOTHING_TO_STOP:
-            raise Refused(f"nothing to stop: {line(d)}")
-        if state(d) is None:
-            warn("k1c: WARNING: the printer's state was unreadable; sending the stop anyway")
-    else:
-        d = read(host)
-        if state(d) != NEEDED[action]:
-            raise Refused(f"nothing to {action}: {line(d)}")
+def _log_or_refuse(action, who, detail):
     try:
-        config.write_log(action, who, d.get("printFileName") or "")
+        config.write_log(action, who, detail)
     except Exception as e:
-        if action != "stop":
-            raise Refused(f"cannot write the action log {config.log_path()} ({e}); nothing was sent")
-        warn(f"k1c: WARNING: cannot write the action log ({e}); sending the stop anyway")
+        raise Refused(f"cannot write the action log {config.log_path()} ({e}); nothing was sent")
+
+
+def control(host, action, who):
+    """pause or resume: sent in one known state only."""
+    done, params = CONTROLS[action]
+    d = read(host)
+    if state(d) != NEEDED[action]:
+        raise Refused(f"nothing to {action}: {line(d)}")
+    _log_or_refuse(action, who, d.get("printFileName") or "")
     d = _command(host, action, params, lambda d: state(d) in done)
     return f"{action} confirmed. " + line(d)
+
+
+def stop(host, who, warn, emergency=False):
+    """Stop the job. What is unknown never keeps a stop back.
+
+    An emergency stop is sent at once. Otherwise the state is read first, and the stop is
+    held back only when that state says there is nothing to stop.
+    """
+    done, params = CONTROLS["stop"]
+    d = {}
+    if not emergency:
+        d = state_before_stop(host)
+        if state(d) in NOTHING_TO_STOP:
+            raise Refused(f"nothing to stop: the printer is {state_name(d)}")
+        if state(d) is None:
+            warn("k1c: WARNING: the printer's state was unreadable; sending the stop anyway")
+    try:
+        config.write_log("stop", who, d.get("printFileName") or "")
+    except Exception as e:
+        warn(f"k1c: WARNING: cannot write the action log ({e}); sending the stop anyway")
+    d = _command(host, "stop", params, lambda d: state(d) in done or state(d) == FINISHED)
+    if state(d) == FINISHED:
+        return "the stop was sent; the printer says the job had already finished. " + line(d)
+    return "stop confirmed. " + line(d)
 
 
 def _multipart(name, data):
@@ -262,37 +329,69 @@ def _send_and_verify(host, connection, name, kind, body, size, facts):
     raise NotConfirmed(f"{name} was sent ({size} bytes), but it is not confirmed: {seen}")
 
 
+def too_hot(d):
+    """Which parts are too hot: far above their target, or above what the printer should ever reach."""
+    target, nozzle = num(d, "targetNozzleTemp"), num(d, "nozzleTemp")
+    parts = []
+    if nozzle > NOZZLE_ALARM_C or (target > 170 and nozzle > target + 15):
+        parts.append("nozzle")
+    if num(d, "bedTemp0") > PLATE_ALARM_C:
+        parts.append("plate")
+    return " and ".join(parts)
+
+
 def watch(host, minutes, say):
     """Print one line per milestone until the job ends. Only reads. Returns the exit code."""
     say("watching: this only reads from the printer, it sends no command")
     end = time.monotonic() + minutes * 60
-    last, begun, d, fails, quarter = None, False, None, 0, -1
+    d, seen_at = None, None      # the last good reading, and the clock time of it
+    last, quarter, begun = None, -1, False
+    fails, told_lost = 0, None
+    idle_since = None            # set when the first good reading shows no job
 
     def tell(text):
         say(f"{time.strftime('%H:%M:%S')} {text}")
 
+    def shown(reading):
+        hot = too_hot(reading)
+        return (f"TOO HOT ({hot}) " if hot else "") + line(reading)
+
     while time.monotonic() < end:
         try:
-            d = read(host)
+            reading = read(host)
         except (Unreachable, Refused) as e:
             fails += 1
-            if fails in (3, 30):
-                tell(f"NO CONTACT with the printer ({e}): I cannot see it now")
+            if fails >= 3 and (told_lost is None or time.monotonic() - told_lost >= NO_CONTACT_REPEAT):
+                before = f"; last seen at {seen_at}: {shown(d)}" if d else ""
+                tell(f"NO CONTACT with the printer ({e}): I cannot see it now{before}")
+                told_lost, last = time.monotonic(), None  # print the next good reading, changed or not
         else:
-            fails = 0
+            first = d is None
+            d, seen_at, fails, told_lost = reading, time.strftime("%H:%M:%S"), 0, None
             s = state(d)
-            target, now = num(d, "targetNozzleTemp"), num(d, "nozzleTemp")
-            hot = target > 170 and now >= target - 5
-            over = target > 170 and now > target + 15
-            key = (s, errcode(d), d.get("materialDetector1"), hot, over, num(d, "layer") > 0)
+            if first and s in NO_JOB:
+                idle_since = time.monotonic()
+            target = num(d, "targetNozzleTemp")
+            at_heat = target > 170 and num(d, "nozzleTemp") >= target - 5
+            key = (s, error_text(d), d.get("materialDetector1"), at_heat, too_hot(d), num(d, "layer") > 0)
             q = int(num(d, "printProgress") // 25)
             if key != last or (s == 1 and q > quarter):
-                tell(("TOO HOT " if over else "") + line(d) + f" | runout sensor {d.get('materialDetector1')}")
+                tell(shown(d) + f" | runout sensor {d.get('materialDetector1')}")
                 last, quarter = key, q
-            begun = begun or s in (1, 5, 9)
+            begun = begun or s in ACTIVE
             if begun and s in ENDED + (0,):
                 tell(f"JOB ENDED as {STATES.get(s)}. Ask a person whether the part is good.")
                 return 0
+            if not begun and s in NO_JOB and idle_since is not None and time.monotonic() - idle_since >= START_GRACE:
+                tell(f"no job is running: {shown(d)}")
+                return 0
         time.sleep(min(WATCH_INTERVAL, max(0.0, end - time.monotonic())))
-    tell("WATCH TIME OVER, the job may still be running: " + line(d) if d else "WATCH TIME OVER, never reached the printer")
+    if d is None:
+        tell("WATCH TIME OVER, never reached the printer")
+    elif fails:
+        tell(f"WATCH TIME OVER, no contact with the printer now; last seen at {seen_at}: {shown(d)}")
+    elif not begun and state(d) in NO_JOB:
+        tell(f"WATCH TIME OVER, no job is running: {shown(d)}")
+    else:
+        tell("WATCH TIME OVER, the job may still be running: " + shown(d))
     return 5

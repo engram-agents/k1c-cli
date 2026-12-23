@@ -74,6 +74,9 @@ class FakePrinter:
         self.script = []           # one state update per state read
         self.late_files = []       # (lists still to answer without it, file)
         self.on_set = None
+        self.on_get = None         # called with the number of each state read, after it is answered
+        self.cut_reads = []        # one entry per state read to cut off: a partial reply to send first, or None
+        self.after_start = None    # the file name shown after a start, if not the one asked for
 
     def handle(self, ws):
         try:
@@ -100,7 +103,7 @@ class FakePrinter:
                 ws.close()
             elif not self.deaf:
                 if "opGcodeFile" in p:
-                    self.d.update(state=1, printFileName=p["opGcodeFile"].split(":", 1)[1])
+                    self.d.update(state=1, printFileName=self.after_start or p["opGcodeFile"].split(":", 1)[1])
                 if p.get("stop"):
                     self.d["state"] = 4
                 if "pause" in p:
@@ -120,10 +123,18 @@ class FakePrinter:
                 self.drop_reads -= 1
                 ws.close()
                 return
+            if self.cut_reads:
+                partial = self.cut_reads.pop(0)
+                if partial is not None:
+                    ws.send(json.dumps(partial))
+                ws.close()
+                return
             if self.script:
                 self.d.update(self.script.pop(0))
             d = {k: v for k, v in self.d.items() if not (self.stateless and k == "state")}
             ws.send(json.dumps(d))
+            if self.on_get:
+                self.on_get(self.gets.count("state"))
 
 
 class FakeUpload:
@@ -131,13 +142,14 @@ class FakeUpload:
 
     def __init__(self, printer):
         self.requests, self.status, self.size_delta, self.listed, self.late = [], 200, 0, True, 0
+        self.list_even_on_error = False
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):
                 body = self.rfile.read(int(self.headers["Content-Length"]))
                 fake.requests.append({"path": self.path, "headers": dict(self.headers), "body": body})
-                if fake.status < 400 and fake.listed:
+                if (fake.status < 400 or fake.list_even_on_error) and fake.listed:
                     name, data = multipart(self.headers["Content-Type"], body)[1:]
                     entry = {"name": name, "path": "/store/gcodes/" + name, "file_size": len(data) + fake.size_delta}
                     if fake.late:
@@ -180,7 +192,7 @@ def printer(monkeypatch, tmp_path):
     monkeypatch.setattr(module, "WS_PORT", ws.socket.getsockname()[1])
     monkeypatch.setattr(module, "HTTP_PORT", upload.server.server_address[1])
     for name, value in (("SEND_LINGER", 0.1), ("CONFIRM_POLL", 0.05), ("UPLOAD_POLL", 0.05), ("WATCH_INTERVAL", 0.02),
-                        ("READ_SECONDS", 1.0), ("LIST_SECONDS", 1.0)):
+                        ("READ_SECONDS", 0.5), ("LIST_SECONDS", 0.5)):
         monkeypatch.setattr(module, name, value)
     monkeypatch.setattr(module, "CONFIRM_SECONDS", {k: 0.6 for k in module.CONFIRM_SECONDS})
     monkeypatch.setenv("K1C_HOST", "127.0.0.1")
