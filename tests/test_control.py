@@ -83,6 +83,78 @@ def test_control_refused_in_the_wrong_state(printer, run, cmd, state):
     assert code == 1 and f"nothing to {cmd}" in err and printer.sets == []
 
 
+# --- a stop is not refused because the state is unfamiliar ---
+
+WHO = [("--yes-from", "Alex"), ("--emergency", "nozzle far too hot")]
+
+
+@pytest.mark.parametrize("who", WHO)
+@pytest.mark.parametrize("state", [3, 7, 6, 42, -1, 2.5])
+def test_stop_is_sent_in_every_other_state(printer, run, state, who):
+    printer.d["state"] = state
+    code, out, _ = run("stop", *who)
+    assert code == 0 and "stop confirmed" in out and printer.sets == [{"stop": 1}]
+
+
+@pytest.mark.parametrize("who", WHO)
+@pytest.mark.parametrize("state", ["missing", "busy", None, False, "nan", [1]])
+def test_stop_is_sent_with_a_warning_when_the_state_is_unreadable(printer, run, state, who):
+    if state == "missing":
+        printer.stateless = True
+        printer.on_set = lambda: setattr(printer, "stateless", False)
+    else:
+        printer.d["state"] = state
+    code, out, err = run("stop", *who)
+    assert code == 0 and "stop confirmed" in out and printer.sets == [{"stop": 1}]
+    assert "WARNING" in err and "state was unreadable" in err
+
+
+@pytest.mark.parametrize("state", [3, 7, 42])
+def test_no_warning_about_a_state_that_can_be_read(printer, run, state):
+    printer.d["state"] = state
+    assert "WARNING" not in run("stop", "--yes-from", "Alex")[2]
+
+
+@pytest.mark.parametrize("after", ["missing", "busy", False, 4.5, 42])
+def test_stop_is_confirmed_only_by_reading_0_or_4(printer, run, after):
+    printer.d["state"], printer.deaf = 1, True
+
+    def change():
+        if after == "missing":
+            printer.stateless = True
+        else:
+            printer.d["state"] = after
+
+    printer.on_set = change
+    code, out, err = run("stop", "--yes-from", "Alex")
+    assert code == 3 and "WAS SENT" in err and "confirmed" not in out
+
+
+@pytest.mark.parametrize("state", [0, 2, 4, "2"])
+def test_nothing_to_stop(printer, run, state):
+    printer.d["state"] = state
+    code, _, err = run("stop", "--emergency", "nozzle far too hot")
+    assert code == 1 and "nothing to stop" in err and printer.sets == []
+
+
+def test_stop_logs_an_empty_detail_when_the_file_name_is_missing(printer, run):
+    printer.d["state"] = 3
+    del printer.d["printFileName"]
+    assert run("stop", "--yes-from", "Alex")[0] == 0
+    assert rows(printer.log)[0]["detail"] == ""
+
+
+@pytest.mark.parametrize("state", [3, 7, 42, "busy", None, False, "missing"])
+@pytest.mark.parametrize("cmd", ["start", "pause", "resume"])
+def test_the_others_still_refuse_an_unknown_or_missing_state(printer, run, cmd, state):
+    if state == "missing":
+        printer.stateless = True
+    else:
+        printer.d["state"] = state
+    assert run(*argv(cmd, "--yes-from", "Alex"))[0] == 1
+    assert printer.sets == []
+
+
 def test_emergency_stop_needs_no_name_but_logs_the_reason(printer, run):
     printer.d["state"] = 1
     assert run("stop", "--emergency", "nozzle too hot")[0] == 0
@@ -202,7 +274,7 @@ def test_no_log_no_command(printer, run, monkeypatch, tmp_path, cmd, state):
     assert code == 1 and "log" in err and printer.sets == []
 
 
-@pytest.mark.parametrize("who", [("--yes-from", "Alex"), ("--emergency", "smoke")])
+@pytest.mark.parametrize("who", [("--yes-from", "Alex"), ("--emergency", "nozzle far too hot")])
 def test_stop_is_sent_even_when_the_log_cannot_be_written(printer, run, monkeypatch, tmp_path, who):
     printer.d["state"] = 1
     monkeypatch.setenv("K1C_LOG", str(tmp_path))
@@ -222,7 +294,7 @@ def test_stop_is_sent_when_even_the_warning_cannot_be_printed(printer, run, monk
         flush = write
 
     monkeypatch.setattr(sys, "stderr", Full())
-    assert run("stop", "--emergency", "smoke")[0] == 0
+    assert run("stop", "--emergency", "nozzle far too hot")[0] == 0
     assert printer.sets == [{"stop": 1}]
 
 

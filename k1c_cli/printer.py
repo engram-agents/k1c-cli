@@ -35,9 +35,12 @@ ENDED = (2, 3, 4)
 NEED = ("state", "err", "nozzleTemp", "bedTemp0", "printFileName")
 CONTACT = (OSError, asyncio.TimeoutError, UnicodeError, http.client.HTTPException, WebSocketException)
 
-# pause, resume, stop: (states that count as done, states it may be sent in, what is sent)
-CONTROLS = {"pause": ((5,), (1,), {"pause": 1}), "resume": ((1,), (5,), {"pause": 0}),
-            "stop": ((0, 4), (1, 5, 9), {"stop": 1})}
+# pause, resume, stop: (states that count as done, what is sent)
+CONTROLS = {"pause": ((5,), {"pause": 1}), "resume": ((1,), {"pause": 0}), "stop": ((0, 4), {"stop": 1})}
+# pause and resume are sent in one known state only. A stop is sent in every state except these,
+# because a state this tool does not know must never stand in the way of stopping.
+NEEDED = {"pause": 1, "resume": 5}
+NOTHING_TO_STOP = (0, 2, 4)
 
 
 def num(d, key, default=0.0):
@@ -49,7 +52,9 @@ def num(d, key, default=0.0):
 
 
 def state(d):
-    return int(num(d, "state", -1))
+    """The state code, or None when there is none or it is not a whole number."""
+    value = None if isinstance(d.get("state"), bool) else num(d, "state", None)
+    return int(value) if value is not None and value.is_integer() else None
 
 
 def errcode(d):
@@ -63,7 +68,7 @@ def file_of(d):
 
 def line(d):
     s = state(d)
-    text = STATES.get(s, f"state {s}")
+    text = "state unreadable" if s is None else STATES.get(s, f"state {s}")
     if s in (1, 5):
         text += (f" {file_of(d) or '?'}: {num(d, 'printProgress'):.0f}%, layer {num(d, 'layer'):.0f}"
                  f"/{num(d, 'TotalLayer'):.0f}, about {num(d, 'printLeftTime') / 60:.0f} min left")
@@ -106,8 +111,13 @@ def talk(host, send, until, seconds, sent=None):
         raise Unreachable(f"{type(e).__name__}: {e}") from e
 
 
+def poll(host):
+    """What the printer says about itself, which may be incomplete."""
+    return talk(host, [{"method": "get", "params": {"ReqPrinterPara": 1}}], lambda d: all(k in d for k in NEED), READ_SECONDS)
+
+
 def read(host):
-    d = talk(host, [{"method": "get", "params": {"ReqPrinterPara": 1}}], lambda d: all(k in d for k in NEED), READ_SECONDS)
+    d = poll(host)
     if "state" not in d:
         raise Refused("the printer answered, but sent no state")
     return d
@@ -178,12 +188,19 @@ def start(host, name, who, self_test):
 
 def control(host, action, who, warn):
     """pause, resume or stop. A stop goes out even when the log cannot be written."""
-    done, allowed, params = CONTROLS[action]
-    d = read(host)
-    if state(d) not in allowed:
-        raise Refused(f"nothing to {action}: {line(d)}")
+    done, params = CONTROLS[action]
+    if action == "stop":
+        d = poll(host)
+        if state(d) in NOTHING_TO_STOP:
+            raise Refused(f"nothing to stop: {line(d)}")
+        if state(d) is None:
+            warn("k1c: WARNING: the printer's state was unreadable; sending the stop anyway")
+    else:
+        d = read(host)
+        if state(d) != NEEDED[action]:
+            raise Refused(f"nothing to {action}: {line(d)}")
     try:
-        config.write_log(action, who, d.get("printFileName"))
+        config.write_log(action, who, d.get("printFileName") or "")
     except Exception as e:
         if action != "stop":
             raise Refused(f"cannot write the action log {config.log_path()} ({e}); nothing was sent")
@@ -272,7 +289,7 @@ def watch(host, minutes, say):
             if key != last or (s == 1 and q > quarter):
                 tell(("TOO HOT " if over else "") + line(d) + f" | runout sensor {d.get('materialDetector1')}")
                 last, quarter = key, q
-            begun = begun or s in (1, 9)
+            begun = begun or s in (1, 5, 9)
             if begun and s in ENDED + (0,):
                 tell(f"JOB ENDED as {STATES.get(s)}. Ask a person whether the part is good.")
                 return 0

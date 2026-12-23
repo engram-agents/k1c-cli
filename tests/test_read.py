@@ -154,6 +154,13 @@ def test_watch_says_it_only_reads_and_reports_the_end(printer, run):
     assert "30%" in out and "JOB ENDED as finished" in out and printer.sets == []
 
 
+def test_watch_started_on_a_paused_job_reports_its_end(printer, run):
+    printer.d["state"] = 5
+    printer.script = [{}, {}, {"state": 4}]
+    code, out, _ = run("watch", "--minutes", "0.02")
+    assert code == 0 and "JOB ENDED as stopped" in out
+
+
 def test_watch_time_over_is_5(printer, run):
     printer.d["state"] = 1
     code, out, _ = run("watch", "--minutes", "0.005")

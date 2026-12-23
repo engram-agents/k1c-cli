@@ -31,6 +31,8 @@ This package is a rewrite. Its code is tested only against fakes on one computer
 - `check` looks only at the two temperatures on the `START_PRINT` line
   (nozzle up to 300 C, plate up to 100 C). It does not check the other lines of the file.
 - There is no heating command and no way to send a raw command.
+- A stop command is not a fire alarm and not an off switch. With smoke, a smell or
+  anything burning, people leave first and call for help.
 
 ## Install
 
@@ -89,7 +91,7 @@ it is still sent, with a warning. `upload` is not logged.
 | `start` | Start a stored file | `k1c start part.gcode --yes-from Alex` |
 | `pause` | Pause the job | `k1c pause --yes-from Alex` |
 | `resume` | Resume the job | `k1c resume --yes-from Alex` |
-| `stop` | Stop the job | `k1c stop --yes-from Alex` or `k1c stop --emergency "smoke"` |
+| `stop` | Stop the job | `k1c stop --yes-from Alex` or `k1c stop --emergency "nozzle far too hot"` |
 
 Notes:
 
@@ -97,6 +99,10 @@ Notes:
   digits, dot, dash and underscore, and must end in `.gcode`.
 - `start` refuses if the printer is busy or reports an error. `--self-test` asks
   the printer to run its self test first.
+- `stop` is refused only when the printer is idle, finished or stopped (states 0, 2
+  and 4). In every other state it is sent, also when the code is unknown. If the
+  printer answers but its state cannot be read, it is sent with a warning.
+  `start`, `pause` and `resume` refuse an unknown or missing state.
 - "started" and "confirmed" are printed only after the printer's state was read back.
 - `watch` runs for 90 minutes unless you give `--minutes`.
 - `snapshot` reads video for about 14 seconds (`--seconds`) and keeps the last frame.
