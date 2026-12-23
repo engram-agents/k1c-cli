@@ -8,16 +8,14 @@ Tested on: K1C, stock firmware 1.3.5.22. Other models and versions are untried.
 
 ## What was really tried on a printer
 
-Tried, with an earlier prototype of this tool: `status`, `files`, `check`, `upload`.
+Tried once each on a K1C, with this package (2026-12-23): `status`, `files`, `check`,
+`upload` and `snapshot`. An earlier prototype of `watch` followed one short print.
 
-NOT yet tried on a printer: `start`, `pause`, `resume`, `stop`.
+NOT yet tried on a printer: `start`, `pause`, `resume`, `stop`, and this package's `watch`.
+They are tested only against a fake printer. Try them first with a person at the printer.
 
-This package is a rewrite. Its code is tested only against fakes on one computer.
-
-- Packaged `upload`: not yet tried.
-- Packaged `snapshot`: not yet tried.
-
-<!-- MAINTAINER: update the two lines above after the first real run. -->
+The one camera picture was dark and blurry, and the plate could not be seen in it.
+Look at your own picture before you rely on it.
 
 ## Safety
 
@@ -108,6 +106,12 @@ Notes:
 - `snapshot` reads video for about 14 seconds (`--seconds`) and keeps the last frame.
   It never overwrites a file. It starts `go2rtc` with a temporary config and ends it
   again. It needs IPv4.
+
+## For AI agents
+
+`skills/k1c-printer/SKILL.md` is a skill file: the order of work, what only a person
+can see, and what to do when a number looks wrong. Copy the folder to where your agent
+loads skills from.
 
 ## Printer states
 
